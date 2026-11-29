@@ -67,6 +67,7 @@ INSTALLED_APPS = [
     'accounts',
     'properties',
     'bookings',
+    'payments',
     'reviews',
     "favorites",
     'corsheaders',
