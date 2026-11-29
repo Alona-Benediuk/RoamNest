@@ -5,6 +5,8 @@ from .views import (
     BookingPaymentCreateAPIView,
     PaymentDetailAPIView,
     MockPaymentResultAPIView,
+    OwnerFinanceSummaryAPIView,
+    OwnerPayoutListAPIView,
 )
 
 
@@ -23,5 +25,15 @@ urlpatterns = [
         "payments/<int:pk>/mock-result/",
         MockPaymentResultAPIView.as_view(),
         name="mock-payment-result",
+    ),
+    path(
+        "owner/finance/summary/",
+        OwnerFinanceSummaryAPIView.as_view(),
+        name="owner-finance-summary",
+    ),
+    path(
+        "owner/finance/payouts/",
+        OwnerPayoutListAPIView.as_view(),
+        name="owner-payout-list",
     ),
 ]

@@ -1,8 +1,10 @@
 ﻿
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 
 from rest_framework import status
@@ -12,13 +14,43 @@ from rest_framework.views import APIView
 
 from bookings.models import Booking
 
-from .models import Payment
-from .serializers import PaymentSerializer
+from .models import Payment, Payout
+from .serializers import PaymentSerializer, PayoutSerializer
 
 
 def is_guest(user):
     profile = getattr(user, "profile", None)
     return profile is not None and profile.role == "USER"
+
+
+def is_owner(user):
+    profile = getattr(user, "profile", None)
+    return profile is not None and profile.role == "OWNER"
+
+
+def create_payout_for_payment(payment):
+    commission_rate = Decimal("3.00")
+    gross_amount = payment.amount
+
+    commission_amount = (
+        gross_amount * commission_rate / Decimal("100")
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    taxes_amount = Decimal("0.00")
+    net_amount = gross_amount - commission_amount - taxes_amount
+
+    payout, created = Payout.objects.get_or_create(
+        payment=payment,
+        defaults={
+            "gross_amount": gross_amount,
+            "commission_rate": commission_rate,
+            "commission_amount": commission_amount,
+            "taxes_amount": taxes_amount,
+            "net_amount": net_amount,
+        },
+    )
+
+    return payout
 
 
 class BookingPaymentCreateAPIView(APIView):
@@ -178,6 +210,9 @@ class MockPaymentResultAPIView(APIView):
 
             # Повторний однаковий запит не створює нову транзакцію.
             if payment.status == target_status:
+                if result == "SUCCESS":
+                    create_payout_for_payment(payment)
+
                 return Response(PaymentSerializer(payment).data)
 
             if payment.status != Payment.Status.PENDING:
@@ -216,5 +251,94 @@ class MockPaymentResultAPIView(APIView):
                     "updated_at",
                 ]
             )
+            if result == "SUCCESS":
+                create_payout_for_payment(payment)
 
         return Response(PaymentSerializer(payment).data)
+
+
+class OwnerFinanceSummaryAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not is_owner(request.user):
+            return Response(
+                {"detail": "Only property owners can view finance data."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        payouts = Payout.objects.filter(
+            payment__booking__rental_unit__property__owner=request.user
+        )
+
+        totals = payouts.aggregate(
+            total_revenue=Sum("gross_amount"),
+            total_commission=Sum("commission_amount"),
+            total_taxes=Sum("taxes_amount"),
+            total_net=Sum("net_amount"),
+        )
+
+        expected_amount = payouts.filter(
+            status=Payout.Status.EXPECTED
+        ).aggregate(total=Sum("net_amount"))["total"] or Decimal("0.00")
+
+        paid_amount = payouts.filter(
+            status=Payout.Status.PAID
+        ).aggregate(total=Sum("net_amount"))["total"] or Decimal("0.00")
+
+        properties = payouts.values(
+            property_id=F("payment__booking__rental_unit__property_id"),
+            property_title=F("payment__booking__rental_unit__property__title"),
+        ).annotate(
+            bookings_count=Count("id"),
+            gross_revenue=Sum("gross_amount"),
+            commission_amount=Sum("commission_amount"),
+            total_net_amount=Sum("net_amount"),
+            expected_amount=Sum(
+                "net_amount",
+                filter=Q(status=Payout.Status.EXPECTED),
+                default=Decimal("0.00"),
+            ),
+            paid_amount=Sum(
+                "net_amount",
+                filter=Q(status=Payout.Status.PAID),
+                default=Decimal("0.00"),
+            ),
+        ).order_by("-gross_revenue")
+
+        return Response({
+            "total_revenue": totals["total_revenue"] or Decimal("0.00"),
+            "total_commission": totals["total_commission"] or Decimal("0.00"),
+            "total_taxes": totals["total_taxes"] or Decimal("0.00"),
+            "total_net": totals["total_net"] or Decimal("0.00"),
+            "expected_payouts": expected_amount,
+            "paid_out": paid_amount,
+            "properties": list(properties),
+        })
+
+
+class OwnerPayoutListAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not is_owner(request.user):
+            return Response(
+                {"detail": "Only property owners can view payout history."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        payouts = (
+            Payout.objects
+            .filter(
+                payment__booking__rental_unit__property__owner=request.user
+            )
+            .select_related(
+                "payment",
+                "payment__booking",
+                "payment__booking__rental_unit",
+                "payment__booking__rental_unit__property",
+            )
+        )
+
+        serializer = PayoutSerializer(payouts, many=True)
+        return Response(serializer.data)

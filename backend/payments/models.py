@@ -4,6 +4,8 @@ import uuid
 from django.db import models
 from django.db.models import Q
 
+from decimal import Decimal
+
 
 class Payment(models.Model):
 
@@ -79,3 +81,60 @@ class Payment(models.Model):
 
     def __str__(self):
         return f"Payment #{self.id} - {self.status}"
+
+
+class Payout(models.Model):
+
+    class Status(models.TextChoices):
+        EXPECTED = "EXPECTED", "Expected"
+        PAID = "PAID", "Paid"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    payment = models.OneToOneField(
+        Payment,
+        on_delete=models.PROTECT,
+        related_name="payout",
+    )
+
+    gross_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+
+    commission_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("3.00"),
+    )
+
+    commission_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+
+    taxes_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    net_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.EXPECTED,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    scheduled_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Payout #{self.id} - {self.status}"
