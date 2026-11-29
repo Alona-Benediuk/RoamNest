@@ -48,6 +48,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/properties/", include("properties.urls")),
     path("api/bookings/", include("bookings.urls")),
+    path("api/", include("payments.urls")),
     path("api/reviews/", include("reviews.urls")),
     path("api/", include("favorites.urls")),
     path("api/amenities/", AmenityListAPIView.as_view(), name="amenity-list"),
