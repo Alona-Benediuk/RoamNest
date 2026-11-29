@@ -1,6 +1,7 @@
-
+﻿
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
+from django.db import transaction
 
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -10,42 +11,71 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 
-from .serializers import RegisterSerializer
+from .serializers import RegisterSerializer, ProfileSerializer
+
+
+def get_user_profile_data(user):
+    profile = user.profile
+
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        **ProfileSerializer(profile).data,
+    }
 
 
 class ProfileAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        user = request.user
-        profile = user.profile
-
-        return Response({
-            "id": user.id,
-            "username": user.username,
-            "email": user.email,
-            "first_name": user.first_name,
-            "last_name": user.last_name,
-            "role": profile.role,
-            "phone": profile.phone,
-            "avatar": profile.avatar,
-        })
+        return Response(get_user_profile_data(request.user))
 
     def patch(self, request):
         user = request.user
         profile = user.profile
 
-        # Email cannot be changed
         if "email" in request.data:
             return Response(
                 {"email": "Changing email is not allowed."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        editable_user_fields = ["first_name", "last_name"]
-        editable_profile_fields = ["phone", "avatar"]
+        if "role" in request.data:
+            return Response(
+                {"role": "Changing role is not allowed here."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        for field in editable_user_fields:
+        allowed_fields = {
+            "first_name",
+            "last_name",
+            "phone",
+            "avatar",
+            "gender",
+            "date_of_birth",
+            "address",
+        }
+
+        unknown_fields = set(request.data.keys()) - allowed_fields
+
+        if unknown_fields:
+            return Response(
+                {
+                    "detail": "Unsupported fields.",
+                    "fields": sorted(unknown_fields),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Перевіряємо ім'я та прізвище.
+        user_fields = ["first_name", "last_name"]
+
+        user_data = {}
+
+        for field in user_fields:
             if field in request.data:
                 value = request.data[field]
 
@@ -55,24 +85,43 @@ class ProfileAPIView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                setattr(user, field, value.strip())
+                user_data[field] = value.strip()
 
-        for field in editable_profile_fields:
-            if field in request.data:
-                value = request.data[field]
+        # Дані, які належать до Profile.
+        profile_fields = {
+            "phone",
+            "avatar",
+            "gender",
+            "date_of_birth",
+            "address",
+        }
 
-                if not isinstance(value, str):
-                    return Response(
-                        {"detail": f"{field} must be a string."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+        profile_data = {
+            field: request.data[field]
+            for field in profile_fields
+            if field in request.data
+        }
 
-                setattr(profile, field, value.strip())
+        serializer = ProfileSerializer(
+            profile,
+            data=profile_data,
+            partial=True,
+        )
 
-        user.save()
-        profile.save()
+        serializer.is_valid(raise_exception=True)
 
-        return self.get(request)
+        # Оновлюємо User та Profile в одній транзакції.
+        with transaction.atomic():
+            if user_data:
+                for field, value in user_data.items():
+                    setattr(user, field, value)
+
+                user.save(update_fields=list(user_data.keys()))
+
+            if profile_data:
+                serializer.save()
+
+        return Response(get_user_profile_data(user))
 
 
 class RegisterAPIView(APIView):
@@ -87,14 +136,7 @@ class RegisterAPIView(APIView):
         return Response(
             {
                 "message": "Registration successful",
-                "user": {
-                    "id": user.id,
-                    "username": user.username,
-                    "first_name": user.first_name,
-                    "last_name": user.last_name,
-                    "email": user.email,
-                    "role": user.profile.role,
-                },
+                "user": get_user_profile_data(user),
             },
             status=status.HTTP_201_CREATED,
         )
@@ -146,14 +188,7 @@ class LoginAPIView(APIView):
             {
                 "access": str(refresh.access_token),
                 "refresh": str(refresh),
-                "user": {
-                    "id": user.id,
-                    "username": user.username,
-                    "first_name": user.first_name,
-                    "last_name": user.last_name,
-                    "email": user.email,
-                    "role": user.profile.role,
-                },
+                "user": get_user_profile_data(user),
             },
             status=status.HTTP_200_OK,
         )
@@ -163,18 +198,7 @@ class MeAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        user = request.user
-
-        return Response({
-            "id": user.id,
-            "username": user.username,
-            "email": user.email,
-            "first_name": user.first_name,
-            "last_name": user.last_name,
-            "role": user.profile.role,
-            "phone": user.profile.phone,
-            "avatar": user.profile.avatar,
-        })
+        return Response(get_user_profile_data(request.user))
 
 
 class LogoutAPIView(APIView):
