@@ -153,3 +153,34 @@ class RegisterSerializer(serializers.ModelSerializer):
         )
 
         return user
+
+
+class ProfileSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Profile
+        fields = [
+            "role",
+            "phone",
+            "avatar",
+            "gender",
+            "date_of_birth",
+            "address",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "role",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_date_of_birth(self, value):
+        from django.utils import timezone
+
+        if value and value > timezone.localdate():
+            raise serializers.ValidationError(
+                "Дата народження не може бути в майбутньому."
+            )
+
+        return value
