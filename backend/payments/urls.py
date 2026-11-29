@@ -7,6 +7,9 @@ from .views import (
     MockPaymentResultAPIView,
     OwnerFinanceSummaryAPIView,
     OwnerPayoutListAPIView,
+    PaymentMethodListCreateAPIView,
+    PaymentMethodSetDefaultAPIView,
+    PaymentMethodDeleteAPIView,
 )
 
 
@@ -35,5 +38,20 @@ urlpatterns = [
         "owner/finance/payouts/",
         OwnerPayoutListAPIView.as_view(),
         name="owner-payout-list",
+    ),
+    path(
+        "payment-methods/",
+        PaymentMethodListCreateAPIView.as_view(),
+        name="payment-method-list-create",
+    ),
+    path(
+        "payment-methods/<int:pk>/set-default/",
+        PaymentMethodSetDefaultAPIView.as_view(),
+        name="payment-method-set-default",
+    ),
+    path(
+        "payment-methods/<int:pk>/",
+        PaymentMethodDeleteAPIView.as_view(),
+        name="payment-method-delete",
     ),
 ]

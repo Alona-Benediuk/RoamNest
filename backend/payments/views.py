@@ -14,8 +14,12 @@ from rest_framework.views import APIView
 
 from bookings.models import Booking
 
-from .models import Payment, Payout
-from .serializers import PaymentSerializer, PayoutSerializer
+from .models import Payment, Payout, PaymentMethod
+from .serializers import (
+    PaymentSerializer,
+    PayoutSerializer,
+    PaymentMethodSerializer,
+)
 
 
 def is_guest(user):
@@ -315,6 +319,132 @@ class OwnerFinanceSummaryAPIView(APIView):
             "paid_out": paid_amount,
             "properties": list(properties),
         })
+
+
+class PaymentMethodListCreateAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not is_guest(request.user):
+            return Response(
+                {"detail": "Only guests can manage payment methods."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        payment_methods = PaymentMethod.objects.filter(
+            user=request.user
+        )
+
+        serializer = PaymentMethodSerializer(
+            payment_methods,
+            many=True,
+        )
+
+        return Response(serializer.data)
+
+    def post(self, request):
+        if not is_guest(request.user):
+            return Response(
+                {"detail": "Only guests can manage payment methods."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = PaymentMethodSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+
+        if serializer.is_valid():
+            payment_method = serializer.save()
+            return Response(
+                PaymentMethodSerializer(payment_method).data,
+                status=status.HTTP_201_CREATED,
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class PaymentMethodSetDefaultAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_guest(request.user):
+            return Response(
+                {"detail": "Only guests can manage payment methods."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        with transaction.atomic():
+            payment_method = (
+                PaymentMethod.objects
+                .select_for_update()
+                .filter(pk=pk, user=request.user)
+                .first()
+            )
+
+            if payment_method is None:
+                return Response(
+                    {"detail": "Payment method not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if payment_method.status != PaymentMethod.Status.VERIFIED:
+                return Response(
+                    {"detail": "Only verified cards can be set as default."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            PaymentMethod.objects.filter(
+                user=request.user,
+                is_default=True,
+            ).update(is_default=False)
+
+            payment_method.is_default = True
+            payment_method.save(update_fields=["is_default"])
+
+        return Response(PaymentMethodSerializer(payment_method).data)
+
+
+class PaymentMethodDeleteAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        if not is_guest(request.user):
+            return Response(
+                {"detail": "Only guests can manage payment methods."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        with transaction.atomic():
+            payment_method = PaymentMethod.objects.select_for_update().filter(
+                pk=pk,
+                user=request.user,
+            ).first()
+
+            if payment_method is None:
+                return Response(
+                    {"detail": "Payment method not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            was_default = payment_method.is_default
+
+            payment_method.delete()
+
+            if was_default:
+                next_card = PaymentMethod.objects.select_for_update().filter(
+                    user=request.user,
+                    status=PaymentMethod.Status.VERIFIED,
+                ).order_by("-created_at").first()
+
+                if next_card:
+                    next_card.is_default = True
+                    next_card.save(update_fields=["is_default"])
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class OwnerPayoutListAPIView(APIView):
