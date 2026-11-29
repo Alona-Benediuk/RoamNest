@@ -3,6 +3,9 @@ import uuid
 
 from django.db import models
 from django.db.models import Q
+from django.conf import settings
+from django.db import transaction
+from django.core.validators import MinValueValidator, MaxValueValidator
 
 from decimal import Decimal
 
@@ -138,3 +141,64 @@ class Payout(models.Model):
 
     def __str__(self):
         return f"Payout #{self.id} - {self.status}"
+
+
+class PaymentMethod(models.Model):
+
+    class Brand(models.TextChoices):
+        VISA = "VISA", "Visa"
+        MASTERCARD = "MASTERCARD", "Mastercard"
+
+    class Status(models.TextChoices):
+        NOT_VERIFIED = "NOT_VERIFIED", "Not verified"
+        VERIFIED = "VERIFIED", "Verified"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="payment_methods",
+    )
+
+    cardholder_name = models.CharField(max_length=150)
+
+    brand = models.CharField(
+        max_length=20,
+        choices=Brand.choices,
+    )
+
+    last4 = models.CharField(max_length=4)
+
+    expiry_month = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(12)],
+    )
+
+    expiry_year = models.PositiveSmallIntegerField()
+
+    token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.NOT_VERIFIED,
+    )
+
+    is_default = models.BooleanField(default=False)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=Q(is_default=True),
+                name="unique_default_payment_method_per_user",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.brand} **** {self.last4} - {self.user}"

@@ -1,7 +1,11 @@
 ﻿
+from datetime import date
+
+from django.db import transaction
+
 from rest_framework import serializers
 
-from .models import Payment, Payout
+from .models import Payment, Payout, PaymentMethod
 
 
 class PaymentSerializer(serializers.ModelSerializer):
@@ -67,3 +71,95 @@ class PayoutSerializer(serializers.ModelSerializer):
             "paid_at",
         ]
         read_only_fields = fields
+
+
+class PaymentMethodSerializer(serializers.ModelSerializer):
+    card_number = serializers.CharField(
+        write_only=True,
+        min_length=13,
+        max_length=19,
+    )
+
+    cvv = serializers.CharField(
+        write_only=True,
+        min_length=3,
+        max_length=4,
+    )
+
+    class Meta:
+        model = PaymentMethod
+        fields = [
+            "id",
+            "cardholder_name",
+            "brand",
+            "card_number",
+            "last4",
+            "cvv",
+            "expiry_month",
+            "expiry_year",
+            "status",
+            "is_default",
+            "created_at",
+        ]
+        read_only_fields = [
+            "id",
+            "brand",
+            "last4",
+            "status",
+            "is_default",
+            "created_at",
+        ]
+
+    def validate_card_number(self, value):
+        if not value.isdigit():
+            raise serializers.ValidationError(
+                "Card number must contain only digits."
+            )
+
+        return value
+
+    def validate(self, attrs):
+        month = attrs["expiry_month"]
+        year = attrs["expiry_year"]
+
+        today = date.today()
+
+        if month < 1 or month > 12:
+            raise serializers.ValidationError({
+                "expiry_month": "Month must be between 1 and 12."
+            })
+
+        if year < today.year or (
+            year == today.year and month < today.month
+        ):
+            raise serializers.ValidationError({
+                "expiry_date": "Card has expired."
+            })
+
+        return attrs
+
+    def create(self, validated_data):
+        card_number = validated_data.pop("card_number")
+        validated_data.pop("cvv")
+
+        validated_data["brand"] = (
+            PaymentMethod.Brand.VISA
+            if card_number.startswith("4")
+            else PaymentMethod.Brand.MASTERCARD
+        )
+
+        validated_data["last4"] = card_number[-4:]
+        validated_data["status"] = PaymentMethod.Status.VERIFIED
+        validated_data["user"] = self.context["request"].user
+
+        user = validated_data["user"]
+
+        with transaction.atomic():
+            has_default = PaymentMethod.objects.filter(
+                user=user,
+                is_default=True,
+            ).exists()
+
+            validated_data["is_default"] = not has_default
+
+            return PaymentMethod.objects.create(**validated_data)
