@@ -28,6 +28,14 @@ class Payment(models.Model):
         related_name="payments",
     )
 
+    payment_method = models.ForeignKey(
+        "payments.PaymentMethod",
+        on_delete=models.PROTECT,
+        related_name="payments",
+        null=True,
+        blank=True,
+    )
+
     provider = models.CharField(
         max_length=20,
         choices=Provider.choices,

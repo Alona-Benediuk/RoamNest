@@ -10,7 +10,10 @@ from rest_framework import status
 from .models import Booking
 from .serializers import BookingSerializer
 from properties.models import RentalUnit
-
+from payments.services import (
+    process_booking_payment,
+    refund_booking_payment,
+)
 
 def get_profile_role(user):
     profile = getattr(user, "profile", None)
@@ -270,6 +273,16 @@ class BookingCancelAPIView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            # Для підтвердженого бронювання виконуємо повернення коштів.
+            if booking.status == Booking.Status.CONFIRMED:
+                success, message = refund_booking_payment(booking)
+
+                if not success:
+                    return Response(
+                        {"detail": message},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
             booking.status = Booking.Status.CANCELLED
             booking.save(
                 update_fields=["status", "updated_at"]
@@ -423,11 +436,28 @@ class OwnerBookingUpdateAPIView(APIView):
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if new_status == Booking.Status.CONFIRMED:
+                process_booking_payment(booking)
 
-            booking.status = new_status
-            booking.save(
-                update_fields=["status", "updated_at"]
-            )
+            elif new_status == Booking.Status.CANCELLED:
+                success, message = refund_booking_payment(booking)
+
+                if not success:
+                    return Response(
+                        {"detail": message},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                booking.status = Booking.Status.CANCELLED
+                booking.save(
+                    update_fields=["status", "updated_at"]
+                )
+
+            else:
+                booking.status = new_status
+                booking.save(
+                    update_fields=["status", "updated_at"]
+                )
 
             response_data = BookingSerializer(booking).data
 

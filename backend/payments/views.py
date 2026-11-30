@@ -1,8 +1,6 @@
 ﻿
-import uuid
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
@@ -32,114 +30,6 @@ def is_owner(user):
     return profile is not None and profile.role == "OWNER"
 
 
-def create_payout_for_payment(payment):
-    commission_rate = Decimal("3.00")
-    gross_amount = payment.amount
-
-    commission_amount = (
-        gross_amount * commission_rate / Decimal("100")
-    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-    taxes_amount = Decimal("0.00")
-    net_amount = gross_amount - commission_amount - taxes_amount
-
-    payout, created = Payout.objects.get_or_create(
-        payment=payment,
-        defaults={
-            "gross_amount": gross_amount,
-            "commission_rate": commission_rate,
-            "commission_amount": commission_amount,
-            "taxes_amount": taxes_amount,
-            "net_amount": net_amount,
-        },
-    )
-
-    return payout
-
-
-class BookingPaymentCreateAPIView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, booking_id):
-        if not is_guest(request.user):
-            return Response(
-                {"detail": "Only guests can create payments."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        with transaction.atomic():
-            booking = (
-                Booking.objects
-                .select_for_update()
-                .filter(pk=booking_id)
-                .first()
-            )
-
-            if booking is None:
-                return Response(
-                    {"detail": "Booking not found."},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-
-            if booking.user_id != request.user.id:
-                return Response(
-                    {"detail": "You can only pay for your own bookings."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-            if booking.status != Booking.Status.CONFIRMED:
-                return Response(
-                    {
-                        "detail": "Only confirmed bookings can be paid.",
-                        "booking_status": booking.status,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if booking.total_price <= 0:
-                return Response(
-                    {"detail": "Invalid booking amount."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if Payment.objects.filter(
-                booking=booking,
-                status=Payment.Status.PAID,
-            ).exists():
-                return Response(
-                    {"detail": "This booking is already paid."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            # Якщо є незавершена спроба оплати,
-            # повертаємо її замість створення дубліката.
-            pending_payment = (
-                Payment.objects
-                .filter(
-                    booking=booking,
-                    status=Payment.Status.PENDING,
-                )
-                .order_by("-created_at")
-                .first()
-            )
-
-            if pending_payment:
-                return Response(
-                    PaymentSerializer(pending_payment).data,
-                    status=status.HTTP_200_OK,
-                )
-
-            payment = Payment.objects.create(
-                booking=booking,
-                amount=booking.total_price,
-            )
-
-        return Response(
-            PaymentSerializer(payment).data,
-            status=status.HTTP_201_CREATED,
-        )
-
-
 class PaymentDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -166,101 +56,6 @@ class PaymentDetailAPIView(APIView):
         return Response(PaymentSerializer(payment).data)
 
 
-class MockPaymentResultAPIView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, pk):
-        # Імітація платежів доступна тільки в режимі розробки.
-        if not settings.DEBUG:
-            return Response(
-                {"detail": "Mock payments are disabled."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        result = request.data.get("result")
-
-        if result not in ("SUCCESS", "FAILED"):
-            return Response(
-                {"detail": "Result must be SUCCESS or FAILED."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        with transaction.atomic():
-            payment = (
-                Payment.objects
-                .select_for_update()
-                .select_related("booking")
-                .filter(pk=pk)
-                .first()
-            )
-
-            if payment is None:
-                return Response(
-                    {"detail": "Payment not found."},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-
-            if payment.booking.user_id != request.user.id:
-                return Response(
-                    {"detail": "You cannot process this payment."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-            target_status = (
-                Payment.Status.PAID
-                if result == "SUCCESS"
-                else Payment.Status.FAILED
-            )
-
-            # Повторний однаковий запит не створює нову транзакцію.
-            if payment.status == target_status:
-                if result == "SUCCESS":
-                    create_payout_for_payment(payment)
-
-                return Response(PaymentSerializer(payment).data)
-
-            if payment.status != Payment.Status.PENDING:
-                return Response(
-                    {
-                        "detail": "Payment cannot be processed in its current status.",
-                        "current_status": payment.status,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if payment.booking.status != Booking.Status.CONFIRMED:
-                return Response(
-                    {
-                        "detail": "Booking is no longer confirmed.",
-                        "booking_status": payment.booking.status,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if result == "SUCCESS":
-                payment.status = Payment.Status.PAID
-                payment.transaction_id = uuid.uuid4()
-                payment.paid_at = timezone.now()
-                payment.failure_reason = ""
-            else:
-                payment.status = Payment.Status.FAILED
-                payment.failure_reason = "Mock payment failed."
-
-            payment.save(
-                update_fields=[
-                    "status",
-                    "transaction_id",
-                    "paid_at",
-                    "failure_reason",
-                    "updated_at",
-                ]
-            )
-            if result == "SUCCESS":
-                create_payout_for_payment(payment)
-
-        return Response(PaymentSerializer(payment).data)
-
-
 class OwnerFinanceSummaryAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -272,7 +67,11 @@ class OwnerFinanceSummaryAPIView(APIView):
             )
 
         payouts = Payout.objects.filter(
-            payment__booking__rental_unit__property__owner=request.user
+            payment__booking__rental_unit__property__owner=request.user,
+            status__in=[
+                Payout.Status.EXPECTED,
+                Payout.Status.PAID,
+            ],
         )
 
         totals = payouts.aggregate(
