@@ -3,6 +3,7 @@ from django.conf import settings
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 from datetime import time
+from decimal import Decimal
 
 
 class Category(models.Model):
@@ -56,6 +57,10 @@ class Property(models.Model):
     )
     title = models.CharField(max_length=200)
     description = models.TextField()
+    additional_information = models.TextField(
+        blank=True,
+        default="",
+    )
     property_type = models.CharField(
         max_length=20,
         choices=PropertyType.choices,
@@ -177,6 +182,15 @@ class RentalUnit(models.Model):
     )
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True)
+
+    area = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+
     room_type = models.CharField(max_length=30)
     price_per_night = models.DecimalField(
         max_digits=10,

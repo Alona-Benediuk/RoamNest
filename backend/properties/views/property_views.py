@@ -29,6 +29,11 @@ from ..serializers import PropertyListSerializer
 
 
 class PropertyCreateSerializer(serializers.ModelSerializer):
+    additional_information = serializers.CharField(
+        required=False,
+        allow_blank=True,
+    )
+
     amenities = serializers.PrimaryKeyRelatedField(
         many=True,
         queryset=Amenity.objects.all(),
@@ -60,6 +65,7 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
         fields = [
             "title",
             "description",
+            "additional_information",
             "property_type",
             "address",
             "city",
