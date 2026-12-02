@@ -49,11 +49,13 @@ class ReviewSerializer(serializers.ModelSerializer):
             "status",
             "images",
             "created_at",
+            "published_at",
         ]
         read_only_fields = [
             "id",
             "status",
             "created_at",
+            "published_at",
         ]
 
     def validate_booking(self, booking):
@@ -80,3 +82,16 @@ class ReviewSerializer(serializers.ModelSerializer):
             )
 
         return booking
+
+
+class ReviewUpdateSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Review
+        fields = [
+            "overall_rating",
+            "cleanliness",
+            "location",
+            "amenities",
+            "comment",
+        ]
