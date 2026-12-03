@@ -88,6 +88,12 @@ class Property(models.Model):
             MaxValueValidator(180),
         ],
     )
+    distance_from_city_center = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
