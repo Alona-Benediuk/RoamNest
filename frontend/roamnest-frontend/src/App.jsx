@@ -5,7 +5,6 @@ import Layout from './components/layout/Layout';
 
 import Home from './pages/Home';
 import Search from './pages/Search'; 
-import Login from './pages/Login';
 import Register from './pages/Register'; 
 import PropertyDetails from './pages/PropertyDetails';
 import BookingCheckout from './pages/BookingCheckout';
@@ -17,7 +16,7 @@ import OwnerDashboard from './pages/owner/OwnerDashboard';
 import OwnerBookings from './pages/owner/OwnerBookings'; 
 import OwnerPropertyDetails from './pages/owner/OwnerPropertyDetails';
 import OwnerCalendar from './pages/owner/OwnerCalendar';
-import OwnerAnalytics from './pages/owner/OwnerAnalytics'; // <-- ДОБАВЛЕН ИМПОРТ
+import OwnerAnalytics from './pages/owner/OwnerAnalytics';
 
 // Импорты для админа
 import AdminUsers from './pages/admin/AdminUsers';
@@ -33,7 +32,6 @@ function App() {
                         <Route path="/" element={<Home />} />
                         <Route path="/search" element={<Search />} />
                         <Route path="/properties/:id" element={<PropertyDetails />} />
-                        <Route path="/login" element={<Login />} />
                         <Route path="/register" element={<Register />} /> 
                     </Route>
 
@@ -52,7 +50,7 @@ function App() {
                             <Route path="/owner/dashboard" element={<OwnerDashboard />} />
                             <Route path="/owner/bookings" element={<OwnerBookings />} /> 
                             <Route path="/owner/calendar" element={<OwnerCalendar />} />
-                            <Route path="/owner/analytics" element={<OwnerAnalytics />} /> {/* <-- ДОБАВЛЕН МАРШРУТ */}
+                            <Route path="/owner/analytics" element={<OwnerAnalytics />} />
                             
                             {/* ВАЖНО: маршрут "new" должен идти ПЕРЕД маршрутом ":id" */}
                             <Route path="/owner/properties/new" element={<OwnerPropertyDetails />} />

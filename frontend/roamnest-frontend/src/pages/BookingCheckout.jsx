@@ -8,14 +8,16 @@ const BookingCheckout = () => {
     const navigate = useNavigate();
     const { user } = useAuth();
     
-    // Достаем данные, переданные со страницы жилья
     const { property, roomId, checkIn, checkOut, guests } = location.state || {};
 
-    // Если зашли напрямую без данных — редирект на главную
     if (!property || !roomId) {
         navigate('/');
         return null;
     }
+
+    const selectedUnit = property.rental_units?.find(u => u.id === roomId);
+    const maxGuests = selectedUnit?.max_guests || 10;
+    const finalGuests = Math.min(parseInt(guests) || 1, maxGuests);
 
     const [formData, setFormData] = useState({
         firstName: user?.username || '',
@@ -28,20 +30,20 @@ const BookingCheckout = () => {
     });
 
     const [isLoading, setIsLoading] = useState(false);
+    // НОВОЕ СОСТОЯНИЕ ДЛЯ УСПЕШНОГО ЭКРАНА
+    const [bookingSuccess, setBookingSuccess] = useState(null); 
 
     const handleChange = (e) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
     };
 
-    // Подсчет стоимости
     const startDate = new Date(checkIn);
     const endDate = new Date(checkOut);
     const nights = Math.max(1, Math.ceil((endDate - startDate) / (1000 * 60 * 60 * 24))) || 1;
     
-    // Цена (берем из rental_units, так как price_per_night переехал туда)
-    const pricePerNight = property.rental_units?.[0]?.price_per_night || property.price_per_night || 341;
+    const pricePerNight = selectedUnit?.price_per_night || 341;
     const basePrice = pricePerNight * nights;
-    const taxes = Math.round(basePrice * 0.1); // Имитация налога (10%)
+    const taxes = Math.round(basePrice * 0.1);
     const totalPrice = basePrice + taxes;
 
     const handleSubmit = async (e) => {
@@ -49,42 +51,107 @@ const BookingCheckout = () => {
         setIsLoading(true);
 
         try {
-            await createBooking({
-                rental_unit: roomId, // <-- ИЗМЕНЕНО: room на rental_unit
+            const payload = {
+                rental_unit: roomId, 
                 check_in: checkIn,
                 check_out: checkOut,
-                guests: parseInt(guests),
+                guests: finalGuests,
                 contact_name: `${formData.firstName} ${formData.lastName}`,
                 contact_phone: formData.phone,
                 contact_email: formData.email,
-                special_requests: `Адреса: ${formData.city}, ${formData.address}`
-            });
-            alert('Бронювання успішно створено!');
-            navigate('/my-bookings');
+                special_requests: `Адреса: ${formData.city}, ${formData.address}`,
+                total_price: parseFloat(totalPrice),
+                user: user?.id,
+                status: 'PENDING'
+            };
+
+            const response = await createBooking(payload);
+            
+            // СОХРАНЯЕМ УСПЕХ, ЧТОБЫ ПОКАЗАТЬ КРАСИВЫЙ ЭКРАН
+            setBookingSuccess(response); 
         } catch (err) {
-            console.error(err);
-            alert('Помилка при створенні бронювання. Перевірте дані.');
+            console.error("Помилка від бекенду:", err.response?.data);
+            const errorData = err.response?.data;
+            let errorMessage = 'Помилка при створенні бронювання.';
+            if (errorData) {
+                if (typeof errorData === 'object') {
+                    errorMessage = Object.entries(errorData).map(([key, value]) => `${key}: ${value}`).join('\n');
+                } else {
+                    errorMessage = errorData;
+                }
+            }
+            alert(`Бэкенд отклонил запрос:\n${errorMessage}`);
         } finally {
             setIsLoading(false);
         }
     };
 
+    // ==========================================
+    // ЭКРАН УСПЕШНОГО БРОНИРОВАНИЯ (По твоему скрину)
+    // ==========================================
+    if (bookingSuccess) {
+        return (
+            <div className="success-page">
+                <div className="success-overlay"></div>
+                <div className="success-content">
+                    <h1 className="success-title">Гніздечко звите, час вирушати в дорогу!</h1>
+                    <p className="success-subtitle">
+                        Бронювання <strong>#RN-{bookingSuccess.id || Math.floor(Math.random() * 10000)}</strong> успішно підтверджено.<br/>
+                        Ми вже надіслали квитанцію та детальну інструкцію<br/>
+                        щодо заселення на вашу пошту {formData.email}.
+                    </p>
+
+                    <div className="success-info-card">
+                        <div className="info-row">
+                            <span>Об'єкт:</span>
+                            <strong>{property.title}</strong>
+                        </div>
+                        <div className="info-row">
+                            <span>Дати:</span>
+                            <strong>{checkIn} - {checkOut} ({nights} ночей)</strong>
+                        </div>
+                        <div className="info-row">
+                            <span>Гості:</span>
+                            <strong>{finalGuests} дорослих</strong>
+                        </div>
+                        <div className="success-price-badge">
+                            Сплачено: ${totalPrice}
+                        </div>
+                    </div>
+
+                    <button 
+                        className="btn-success-primary" 
+                        onClick={() => navigate('/profile')} // ВЕДЕМ В КАБИНЕТ ГОСТЯ
+                    >
+                        Перейти до моїх бронювань
+                    </button>
+                    
+                    <button className="btn-success-secondary">
+                        Написати власнику
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    // ==========================================
+    // ФОРМА ОФОРМЛЕНИЯ
+    // ==========================================
     return (
         <div className="checkout-page">
             <div className="container checkout-container">
                 
-                {/* Шапка с прогресс-баром */}
-                <div className="checkout-progress">
+                <div className="checkout-top-banner">
                     <h1>Повернення коштів</h1>
                     <div className="progress-steps">
-                        <div className="step active">Дані</div>
-                        <div className="step active">Оплата</div>
-                        <div className="step active">Підтвердження</div>
+                        <div className="step active"><span>1</span> Дані</div>
+                        <div className="step active"><span>2</span> Оплата</div>
+                        <div className="step active"><span>3</span> Підтвердження</div>
                     </div>
                 </div>
 
                 <form className="checkout-layout" onSubmit={handleSubmit}>
-                    {/* ЛЕВАЯ КОЛОНКА - ФОРМА */}
+                    
                     <div className="checkout-left">
                         
                         <div className="checkout-section">
@@ -156,21 +223,11 @@ const BookingCheckout = () => {
                         <div className="checkout-section">
                             <h2>Правила проживання</h2>
                             <div className="rules-list">
-                                <div className="rule-item">
-                                    <span>Заїзд:</span> після 15:00
-                                </div>
-                                <div className="rule-item">
-                                    <span>Виїзд:</span> до 12:00
-                                </div>
-                                <div className="rule-item">
-                                    <span>Заборонено палити</span>
-                                </div>
-                                <div className="rule-item">
-                                    <span>Можна з тваринами</span>
-                                </div>
-                                <div className="rule-item">
-                                    <span>Тихі години:</span> 22:00 - 08:00
-                                </div>
+                                <div className="rule-item"><span>Заїзд:</span> після 15:00</div>
+                                <div className="rule-item"><span>Виїзд:</span> до 12:00</div>
+                                <div className="rule-item"><span>Заборонено палити</span></div>
+                                <div className="rule-item"><span>Можна з тваринами</span></div>
+                                <div className="rule-item"><span>Тихі години:</span> 22:00 - 08:00</div>
                             </div>
                             <p className="rules-warning">
                                 Натискаючи кнопку «Забронювати», ви погоджуєтесь з правилами проживання та політикою скасування.
@@ -183,12 +240,10 @@ const BookingCheckout = () => {
 
                     </div>
 
-                    {/* ПРАВАЯ КОЛОНКА - ИТОГОВАЯ КАРТОЧКА */}
                     <div className="checkout-right">
                         <div className="checkout-summary">
-                            
                             <div className="summary-property">
-                                <img src={property.main_image || 'https://via.placeholder.com/150'} alt={property.title} />
+                                <img src={property.images?.[0]?.image_url || 'https://via.placeholder.com/150'} alt={property.title} />
                                 <div className="summary-property-info">
                                     <h3>{property.title}</h3>
                                     <p>{property.city}, {property.country}</p>
@@ -207,7 +262,7 @@ const BookingCheckout = () => {
                                 </div>
                                 <div className="summary-row">
                                     <span>Кількість гостей</span>
-                                    <strong>{guests} особи</strong>
+                                    <strong>{finalGuests} особи</strong>
                                 </div>
                             </div>
 
