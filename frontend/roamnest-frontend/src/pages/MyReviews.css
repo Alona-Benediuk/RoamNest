@@ -1,0 +1,261 @@
+/* =========================================================
+   Мої відгуки
+   ========================================================= */
+
+.rn-reviews {
+    --r-green: #26382E;
+    --r-peach: #FFE4B9;
+    --r-orange: #FA9B00;
+    --r-yellow: #FFC151;
+
+    position: relative;
+    min-height: 100vh;
+    padding: clamp(80px, 6vw, 100px) clamp(16px, 3.5vw, 64px) clamp(40px, 4vw, 64px);
+    background: var(--r-green) url('../assets/auth-bg.jpg') center / cover no-repeat;
+    color: var(--r-green);
+}
+.rn-reviews::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: rgba(20, 24, 18, 0.45);
+}
+
+/* шапка напівпрозора поверх фото */
+.app-layout:has(.rn-reviews) .top-nav {
+    background-color: rgba(38, 56, 46, 0.6);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+
+.rn-reviews > * { position: relative; z-index: 1; }
+
+/* заголовок — темно-зелена «вкладка» по центру */
+.rn-reviews__heading {
+    width: fit-content;
+    margin: 0 auto clamp(10px, 1vw, 18px);
+    padding: 8px clamp(40px, 5vw, 90px) 12px;
+    border-radius: 0 0 60px 60px;
+    background: var(--r-green);
+    color: var(--r-peach);
+    font-size: clamp(24px, 2.2vw, 36px);
+    font-weight: 600;
+}
+
+.rn-reviews__top {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: clamp(12px, 1.2vw, 20px);
+}
+
+.rn-reviews__back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: calc(-1 * clamp(16px, 3.5vw, 64px));
+    padding: 6px 24px 6px clamp(20px, 3.5vw, 60px);
+    border: none;
+    border-radius: 0 50px 50px 0;
+    background: var(--r-peach);
+    color: var(--r-green);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.rn-reviews__crumbs {
+    padding: 5px 16px;
+    border: 1.5px solid var(--r-yellow);
+    border-radius: 50px;
+    color: var(--r-peach);
+    font-size: 12px;
+}
+.rn-reviews__crumbs a { color: inherit; }
+.rn-reviews__crumbs span { color: var(--r-yellow); }
+
+/* зелена скляна панель */
+.rn-reviews__panel {
+    padding: clamp(14px, 1.4vw, 24px);
+    border-radius: 24px;
+    background: linear-gradient(135deg, rgba(64, 76, 61, 0.92), rgba(155, 175, 106, 0.78));
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    box-shadow: 0 9px 4px rgba(0, 0, 0, 0.58);
+}
+
+.rn-reviews__track {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: clamp(240px, 22vw, 330px);
+    gap: clamp(12px, 1.2vw, 22px);
+    overflow-x: auto;
+    padding-bottom: 6px;
+    scroll-snap-type: x mandatory;
+    scrollbar-color: var(--r-yellow) transparent;
+}
+
+.rn-reviews__empty {
+    padding: 24px;
+    color: var(--r-peach);
+    text-align: center;
+}
+
+/* ---------- Картка відгуку ---------- */
+.rn-review {
+    display: flex;
+    flex-direction: column;
+    border-radius: 24px;
+    overflow: hidden;
+    background: var(--r-peach);
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+    scroll-snap-align: start;
+}
+
+.rn-review__media {
+    position: relative;
+    aspect-ratio: 400 / 240;
+    border-radius: 0 0 0 45% / 0 0 0 60%;
+    overflow: hidden;
+    background: #E9C98F;
+}
+.rn-review__media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.rn-review__trash {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background: #FFFED4;
+    color: #A0522D;
+    cursor: pointer;
+    transition: transform 0.15s ease;
+}
+.rn-review__trash:hover { transform: scale(1.08); }
+
+.rn-review__body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    padding: 10px 12px 12px;
+}
+
+.rn-review__title {
+    color: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.rn-review__row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+}
+.rn-review__city { font-size: 11px; }
+
+.rn-review__dates { display: inline-flex; align-items: center; }
+.rn-review__dates span {
+    padding: 0 8px;
+    border-radius: 50px;
+    background: var(--r-green);
+    color: var(--r-peach);
+    font-size: 12px;
+}
+.rn-review__dates small { font-size: 8px; }
+.rn-review__dates i { width: 8px; height: 2px; background: var(--r-green); }
+
+.rn-review__line { height: 2px; margin: 8px 0; background: var(--r-green); opacity: 0.7; }
+
+.rn-review__score {
+    align-self: flex-end;
+    padding: 0 10px;
+    border: 2px solid var(--r-green);
+    border-radius: 50px;
+    font-size: 15px;
+}
+.rn-review__score b { font-weight: 600; }
+.rn-review__score.is-good b { color: #3E8E41; }
+.rn-review__score.is-mid b { color: #34466B; }
+.rn-review__score.is-low b { color: #E05A1A; }
+
+.rn-review__text {
+    flex: 1;
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.rn-review__footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.rn-review__edit,
+.rn-review__actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--r-green);
+    font: inherit;
+    font-size: 13px;
+    text-decoration: underline;
+    cursor: pointer;
+}
+.rn-review__actions { display: flex; gap: 12px; }
+.rn-review__actions .is-muted { opacity: 0.6; }
+
+.rn-review__date { color: #4E8C7A; font-size: 13px; }
+
+.rn-review__status {
+    padding: 1px 10px;
+    border-radius: 50px;
+    background: rgba(38, 56, 46, 0.1);
+    font-size: 11px;
+}
+.rn-review__status.is-rejected { color: #C0392B; }
+
+.rn-review__note {
+    padding: 4px 12px 6px;
+    background: var(--r-yellow);
+    color: #C0392B;
+    font-size: 10px;
+}
+
+.rn-review__rating-edit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+}
+.rn-review__rating-edit select,
+.rn-review__textarea {
+    border: 1px solid rgba(38, 56, 46, 0.3);
+    border-radius: 8px;
+    background: #FFF;
+    font: inherit;
+    color: var(--r-green);
+}
+.rn-review__textarea {
+    width: 100%;
+    margin-top: 8px;
+    padding: 6px 8px;
+    font-size: 13px;
+    resize: vertical;
+}
+.rn-review__error { margin-top: 4px; color: #C0392B; font-size: 12px; }

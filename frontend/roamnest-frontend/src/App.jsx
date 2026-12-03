@@ -10,10 +10,11 @@ import Register from './pages/Register';
 import PropertyDetails from './pages/PropertyDetails';
 import BookingCheckout from './pages/BookingCheckout';
 import Profile from './pages/Profile';
+import MyReviews from './pages/MyReviews';
 
 // Импорты для владельца
 import OwnerDashboard from './pages/owner/OwnerDashboard';
-import OwnerBookings from './pages/owner/OwnerBookings'; 
+import OwnerBookings from './pages/owner/OwnerBookings';
 import OwnerPropertyDetails from './pages/owner/OwnerPropertyDetails';
 import OwnerCalendar from './pages/owner/OwnerCalendar';
 import OwnerAnalytics from './pages/owner/OwnerAnalytics';
@@ -33,13 +34,14 @@ function App() {
                             <Route path="/" element={<Home />} />
                             <Route path="/search" element={<Search />} />
                             <Route path="/properties/:id" element={<PropertyDetails />} />
-                            <Route path="/register" element={<Register />} /> 
+                            <Route path="/register" element={<Register />} />
                         </Route>
 
                         {/* Защищенные маршруты (USER, OWNER, ADMIN) */}
                         <Route element={<ProtectedRoute allowedRoles={['USER', 'OWNER', 'ADMIN']} />}>
                             <Route element={<Layout />}>
                                 <Route path="/profile" element={<Profile />} />
+                                <Route path="/my-reviews" element={<MyReviews />} />
                                 <Route path="/checkout" element={<BookingCheckout />} />
                             </Route>
                         </Route>
