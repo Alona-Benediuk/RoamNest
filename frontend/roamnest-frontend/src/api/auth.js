@@ -11,7 +11,8 @@ export const login = async (email, password) => {
 };
 
 export const logout = async () => {
-    await axiosClient.post('/api/auth/logout/');
+    const refreshToken = localStorage.getItem('refresh_token');
+    await axiosClient.post('/api/auth/logout/', { refresh: refreshToken });
 };
 
 export const getMe = async () => {

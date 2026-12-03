@@ -12,7 +12,11 @@ const OwnerPropertyDetails = () => {
     
     const isNew = !id || id === 'new'; 
 
-    const [allAmenities, setAllAmenities] = useState([]); // Удобства из БД
+    const [allAmenities, setAllAmenities] = useState([]);
+    const [selectedImages, setSelectedImages] = useState([]); // Состояние для фото
+    const fileInputRef = useRef(null);
+    const markerRef = useRef(null);
+
     const [formData, setFormData] = useState({
         title: '',
         property_type: 'APARTMENT',
@@ -22,7 +26,10 @@ const OwnerPropertyDetails = () => {
         address: '',
         price_per_night: 1000,
         max_guests: 2,
-        amenities: [], // Массив ID выбранных удобств
+        bedrooms: 1,
+        beds: 1,
+        bathrooms: 1,
+        amenities: [], 
         policy: {
             check_in_time: '14:00',
             check_out_time: '12:00',
@@ -30,18 +37,17 @@ const OwnerPropertyDetails = () => {
             children_allowed: true,
             pets_allowed: true,
         },
-        cancellation_policy: 'FLEXIBLE' // Значение по умолчанию
+        cancellation_policy: 'FLEXIBLE' 
     });
 
-    const [coordinates, setCoordinates] = useState({ latitude: 49.5883, longitude: 34.5514 });
-    const markerRef = useRef(null);
+    // ИНИЦИАЛИЗАЦИЯ КООРДИНАТ ЧИСЛАМИ (чтобы карта не ломалась)
+    const [coordinates, setCoordinates] = useState({ latitude: 50.4501, longitude: 30.5234 });
     const [loading, setLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
 
     useEffect(() => {
         const loadInitialData = async () => {
             try {
-                // Всегда загружаем список доступных удобств
                 const amenitiesData = await getAmenities();
                 setAllAmenities(amenitiesData.results || amenitiesData);
 
@@ -55,23 +61,31 @@ const OwnerPropertyDetails = () => {
                         country: data.country || '',
                         address: data.address || '',
                         price_per_night: data.rental_units?.[0]?.price_per_night || 1000,
+                        max_guests: data.rental_units?.[0]?.max_guests || 2,
                         amenities: data.amenities?.map(a => a.id) || [],
                         policy: data.policy || formData.policy,
                         cancellation_policy: data.cancellation_policy || 'FLEXIBLE'
                     });
                     
                     if (data.latitude && data.longitude) {
-                        setCoordinates({ latitude: Number(data.latitude), longitude: Number(data.longitude) });
+                        setCoordinates({ 
+                            latitude: Number(data.latitude), 
+                            longitude: Number(data.longitude) 
+                        });
                     }
                 }
             } catch (err) {
                 console.error('Помилка завантаження:', err);
+                if (err.response?.status === 404) {
+                    alert('Об\'єкт не знайдено. Можливо, його видалено.');
+                    navigate('/owner/dashboard');
+                }
             } finally {
                 setLoading(false);
             }
         };
         loadInitialData();
-    }, [id, isNew]);
+    }, [id, isNew, navigate]);
 
     const handleChange = (e) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -94,10 +108,31 @@ const OwnerPropertyDetails = () => {
         });
     };
 
+    // Обработка выбора фото
+    const handleImageChange = (e) => {
+        const files = Array.from(e.target.files);
+        const newImages = files.map(file => ({
+            file,
+            preview: URL.createObjectURL(file)
+        }));
+        setSelectedImages(prev => [...prev, ...newImages]);
+    };
+
+    const removeImage = (index) => {
+        setSelectedImages(prev => prev.filter((_, i) => i !== index));
+    };
+
+    const handleMapDrag = () => {
+        const marker = markerRef.current;
+        if (marker) {
+            const { lat, lng } = marker.getLatLng();
+            setCoordinates({ latitude: lat, longitude: lng });
+        }
+    };
+
     const handleSave = async () => {
         setIsSaving(true);
         
-        // Формируем данные строго под модель Property и PropertyPolicy
         const payload = {
             title: formData.title,
             property_type: formData.property_type,
@@ -107,10 +142,24 @@ const OwnerPropertyDetails = () => {
             address: formData.address,
             latitude: coordinates.latitude,
             longitude: coordinates.longitude,
-            amenities: formData.amenities, // Отправляем ID удобств
-            policy: formData.policy, // Вложенный объект (зависит от настроек DRF)
+            amenities: formData.amenities,
+            policy: formData.policy,
             cancellation_policy: formData.cancellation_policy,
-            price_per_night: parseFloat(formData.price_per_night), // В зависимости от сериализатора
+            price_per_night: parseFloat(formData.price_per_night),
+            // Если создаем новый, добавляем вложенный rental_unit
+            ...(isNew && {
+                rental_units: [{
+                    title: 'Стандартний номер',
+                    price_per_night: parseFloat(formData.price_per_night),
+                    max_guests: parseInt(formData.max_guests),
+                    bedrooms: parseInt(formData.bedrooms),
+                    beds: parseInt(formData.beds),
+                    bathrooms: parseInt(formData.bathrooms),
+                    amenities: formData.amenities,
+                    is_published: true,
+                }]
+            }),
+            owner: user.id
         };
 
         try {
@@ -119,6 +168,12 @@ const OwnerPropertyDetails = () => {
             } else {
                 await updateProperty(id, payload);
             }
+
+            if (selectedImages.length > 0) {
+                console.log('Фото готові до завантаження:', selectedImages);
+                // Здесь будет логика отправки FormData, если бэкенд поддерживает
+            }
+
             navigate('/owner/dashboard');
         } catch (err) {
             console.error('Помилка збереження:', err.response?.data);
@@ -138,6 +193,7 @@ const OwnerPropertyDetails = () => {
                 </button>
 
                 <div className="owner-form-layout">
+                    {/* ЛЕВАЯ КОЛОНКА */}
                     <div className="owner-form-col">
                         <h2 className="owner-form-title">Основна інформація</h2>
                         <div className="form-row-grid">
@@ -150,6 +206,7 @@ const OwnerPropertyDetails = () => {
                                 <select name="property_type" value={formData.property_type} onChange={handleChange}>
                                     <option value="APARTMENT">Апартаменти</option>
                                     <option value="HOUSE">Будинок</option>
+                                    <option value="HOTEL">Готель</option>
                                 </select>
                             </div>
                         </div>
@@ -159,7 +216,36 @@ const OwnerPropertyDetails = () => {
                             <textarea name="description" value={formData.description} onChange={handleChange} rows="4" />
                         </div>
 
-                        <h2 className="owner-form-title" style={{ marginTop: '30px' }}>Зручності (Синхронізовано з БД)</h2>
+                        <h2 className="owner-form-title" style={{ marginTop: '30px' }}>Місткість та планування</h2>
+                        <div className="capacity-grid">
+                            <div className="dark-input-box small">
+                                <label>Максимальна кількість гостей</label>
+                                <div className="input-with-icon">
+                                    <span>👥</span> <input type="number" name="max_guests" value={formData.max_guests} onChange={handleChange} />
+                                </div>
+                            </div>
+                            <div className="dark-input-box small">
+                                <label>Кількість спалень</label>
+                                <div className="input-with-icon">
+                                    <span>🛏️</span> <input type="number" name="bedrooms" value={formData.bedrooms} onChange={handleChange} />
+                                </div>
+                            </div>
+                            <div className="dark-input-box small">
+                                <label>Кількість ліжок</label>
+                                <div className="input-with-icon">
+                                    <span>🛌</span> <input type="number" name="beds" value={formData.beds} onChange={handleChange} />
+                                </div>
+                            </div>
+                            <div className="dark-input-box small">
+                                <label>Кількість ванних кімнат</label>
+                                <div className="input-with-icon">
+                                    <span>🚿</span> <input type="number" name="bathrooms" value={formData.bathrooms} onChange={handleChange} />
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* УБРАНА НАДПИСЬ ПРО БД */}
+                        <h2 className="owner-form-title" style={{ marginTop: '30px' }}>Зручності</h2>
                         <div className="dark-input-box full-width">
                             <div className="amenities-checkbox-grid">
                                 {allAmenities.map(amenity => (
@@ -199,9 +285,39 @@ const OwnerPropertyDetails = () => {
                         </div>
 
                         <h2 className="owner-form-title" style={{ marginTop: '30px' }}>Галерея</h2>
-                        <button className="btn-upload-photo">Завантажити фотографію <br/> ⬇</button>
+                        
+                        {/* ПРЕВЬЮ ФОТО */}
+                        {selectedImages.length > 0 && (
+                            <div className="image-preview-grid">
+                                {selectedImages.map((img, index) => (
+                                    <div key={index} className="image-preview-item">
+                                        <img src={img.preview} alt="preview" />
+                                        <button type="button" onClick={() => removeImage(index)} className="btn-remove-img">✕</button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* ИНПУТ ДЛЯ ФОТО */}
+                        <input 
+                            type="file" 
+                            multiple 
+                            accept="image/*" 
+                            ref={fileInputRef} 
+                            onChange={handleImageChange} 
+                            style={{ display: 'none' }} 
+                        />
+                        
+                        <button 
+                            type="button" 
+                            className="btn-upload-photo" 
+                            onClick={() => fileInputRef.current.click()}
+                        >
+                            Завантажити фотографію <br /> <span style={{ fontSize: '20px' }}>⬇</span>
+                        </button>
                     </div>
 
+                    {/* ПРАВАЯ КОЛОНКА */}
                     <div className="owner-form-col">
                         <h2 className="owner-form-title">Розташування</h2>
                         <div className="form-row-grid">
@@ -219,12 +335,24 @@ const OwnerPropertyDetails = () => {
                             <input type="text" name="address" value={formData.address} onChange={handleChange} />
                         </div>
 
+                        {/* КАРТА С ПОДСКАЗКОЙ */}
                         <div className="dark-map-wrapper">
-                            <label style={{ color: '#F6EAD4', fontSize: '13px', marginBottom: '10px', display: 'block' }}>Додайте через карту</label>
+                            <label style={{ color: '#F6EAD4', fontSize: '13px', marginBottom: '10px', display: 'block' }}>
+                                Додайте через карту (перетягніть маркер, щоб вказати точне розташування)
+                            </label>
                             <div style={{ height: '200px', borderRadius: '12px', overflow: 'hidden' }}>
-                                <MapContainer center={[coordinates.latitude, coordinates.longitude]} zoom={13} style={{ height: '100%', width: '100%' }}>
+                                <MapContainer 
+                                    center={[Number(coordinates.latitude) || 50.4501, Number(coordinates.longitude) || 30.5234]} 
+                                    zoom={13} 
+                                    style={{ height: '100%', width: '100%' }}
+                                >
                                     <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-                                    <Marker draggable={true} eventHandlers={{ dragend() { setCoordinates(markerRef.current.getLatLng()) } }} position={[coordinates.latitude, coordinates.longitude]} ref={markerRef} />
+                                    <Marker 
+                                        draggable={true} 
+                                        eventHandlers={{ dragend: handleMapDrag }} 
+                                        position={[Number(coordinates.latitude) || 50.4501, Number(coordinates.longitude) || 30.5234]} 
+                                        ref={markerRef} 
+                                    />
                                 </MapContainer>
                             </div>
                         </div>
@@ -247,14 +375,10 @@ const OwnerPropertyDetails = () => {
                                 <input type="radio" name="cancellation_policy" value="MODERATE" checked={formData.cancellation_policy === 'MODERATE'} onChange={handleChange} />
                                 <div><strong>Помірна</strong><p>Повернення 50% за 7 днів</p></div>
                             </label>
-                            <label className="cancel-radio">
-                                <input type="radio" name="cancellation_policy" value="STRICT" checked={formData.cancellation_policy === 'STRICT'} onChange={handleChange} />
-                                <div><strong>Сувора</strong><p>Без повернення</p></div>
-                            </label>
                         </div>
 
-                        <button className="owner-save-btn" onClick={handleSave} disabled={isSaving}>
-                            {isSaving ? 'Збереження...' : 'Зберегти гніздечко'}
+                        <button type="button" className="owner-save-btn" onClick={handleSave} disabled={isSaving}>
+                            {isSaving ? 'Збереження...' : (isNew ? 'Створити гніздечко' : 'Зберегти зміни')}
                         </button>
                     </div>
                 </div>
