@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { FavoritesProvider } from './context/FavoritesContext';
 import ProtectedRoute from './components/common/ProtectedRoute';
 import Layout from './components/layout/Layout';
 
@@ -9,7 +10,6 @@ import Register from './pages/Register';
 import PropertyDetails from './pages/PropertyDetails';
 import BookingCheckout from './pages/BookingCheckout';
 import Profile from './pages/Profile';
-import MyBookings from './pages/MyBookings';
 
 // Импорты для владельца
 import OwnerDashboard from './pages/owner/OwnerDashboard';
@@ -25,51 +25,52 @@ import AdminProperties from './pages/admin/AdminProperties';
 function App() {
     return (
         <AuthProvider>
-            <BrowserRouter>
-                <Routes>
-                    {/* Публичные маршруты */}
-                    <Route element={<Layout />}>
-                        <Route path="/" element={<Home />} />
-                        <Route path="/search" element={<Search />} />
-                        <Route path="/properties/:id" element={<PropertyDetails />} />
-                        <Route path="/register" element={<Register />} /> 
-                    </Route>
-
-                    {/* Защищенные маршруты (USER, OWNER, ADMIN) */}
-                    <Route element={<ProtectedRoute allowedRoles={['USER', 'OWNER', 'ADMIN']} />}>
+            <FavoritesProvider>
+                <BrowserRouter>
+                    <Routes>
+                        {/* Публичные маршруты */}
                         <Route element={<Layout />}>
-                            <Route path="/profile" element={<Profile />} />
-                            <Route path="/my-bookings" element={<MyBookings />} />
-                            <Route path="/checkout" element={<BookingCheckout />} />
+                            <Route path="/" element={<Home />} />
+                            <Route path="/search" element={<Search />} />
+                            <Route path="/properties/:id" element={<PropertyDetails />} />
+                            <Route path="/register" element={<Register />} /> 
                         </Route>
-                    </Route>
 
-                    {/* Маршруты только для OWNER */}
-                    <Route element={<ProtectedRoute allowedRoles={['OWNER']} />}>
-                        <Route element={<Layout />}>
-                            <Route path="/owner/dashboard" element={<OwnerDashboard />} />
-                            <Route path="/owner/bookings" element={<OwnerBookings />} /> 
-                            <Route path="/owner/calendar" element={<OwnerCalendar />} />
-                            <Route path="/owner/analytics" element={<OwnerAnalytics />} />
-                            
-                            {/* ВАЖНО: маршрут "new" должен идти ПЕРЕД маршрутом ":id" */}
-                            <Route path="/owner/properties/new" element={<OwnerPropertyDetails />} />
-                            <Route path="/owner/properties/:id" element={<OwnerPropertyDetails />} />
+                        {/* Защищенные маршруты (USER, OWNER, ADMIN) */}
+                        <Route element={<ProtectedRoute allowedRoles={['USER', 'OWNER', 'ADMIN']} />}>
+                            <Route element={<Layout />}>
+                                <Route path="/profile" element={<Profile />} />
+                                <Route path="/checkout" element={<BookingCheckout />} />
+                            </Route>
                         </Route>
-                    </Route>
 
-                    {/* Маршруты только для ADMIN */}
-                    <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
-                        <Route element={<Layout />}>
-                            <Route path="/admin/users" element={<AdminUsers />} />
-                            <Route path="/admin/properties" element={<AdminProperties />} />
+                        {/* Маршруты только для OWNER */}
+                        <Route element={<ProtectedRoute allowedRoles={['OWNER']} />}>
+                            <Route element={<Layout />}>
+                                <Route path="/owner/dashboard" element={<OwnerDashboard />} />
+                                <Route path="/owner/bookings" element={<OwnerBookings />} /> 
+                                <Route path="/owner/calendar" element={<OwnerCalendar />} />
+                                <Route path="/owner/analytics" element={<OwnerAnalytics />} />
+                                
+                                {/* ВАЖНО: маршрут "new" должен идти ПЕРЕД маршрутом ":id" */}
+                                <Route path="/owner/properties/new" element={<OwnerPropertyDetails />} />
+                                <Route path="/owner/properties/:id" element={<OwnerPropertyDetails />} />
+                            </Route>
                         </Route>
-                    </Route>
 
-                    {/* Редирект для несуществующих путей */}
-                    <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
-            </BrowserRouter>
+                        {/* Маршруты только для ADMIN */}
+                        <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+                            <Route element={<Layout />}>
+                                <Route path="/admin/users" element={<AdminUsers />} />
+                                <Route path="/admin/properties" element={<AdminProperties />} />
+                            </Route>
+                        </Route>
+
+                        {/* Редирект для несуществующих путей */}
+                        <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                </BrowserRouter>
+            </FavoritesProvider>
         </AuthProvider>
     );
 }

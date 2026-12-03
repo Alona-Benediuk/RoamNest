@@ -4734,3 +4734,60 @@ button { cursor: pointer; border: none; font-family: inherit; }
     max-width: 400px;
 }
 
+.wishlist-item {
+    display: flex;
+    background: #F8F5EE;
+    border-radius: 16px;
+    overflow: hidden;
+    margin-bottom: 15px;
+}
+.wishlist-item img {
+    width: 200px;
+    object-fit: cover;
+}
+.wishlist-info {
+    padding: 20px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+.wishlist-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+}
+.wishlist-header h4 {
+    font-size: 16px;
+    font-weight: 700;
+}
+.heart-icon.active {
+    color: #e91e63;
+    font-size: 24px;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+}
+.wishlist-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    margin-top: auto;
+}
+.wishlist-price .price {
+    background: #F5C770;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-weight: 700;
+}
+.wishlist-price .rating {
+    font-size: 14px;
+    font-weight: 700;
+    color: #F5A623;
+    line-height: 1.1;
+    text-align: right;
+    margin-left: 10px;
+}
+
+
+
+

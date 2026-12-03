@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { getProfile } from '../api/profile';
-import { getMyBookings } from '../api/bookings';
+import { getMyBookings, cancelBooking } from '../api/bookings';
 import { useAuth } from '../hooks/useAuth';
+import { useFavorites } from '../hooks/useFavorites'; 
 
 const Profile = () => {
     const { user, logout } = useAuth();
@@ -12,23 +13,26 @@ const Profile = () => {
     const [bookings, setBookings] = useState([]);
     const [loading, setLoading] = useState(true);
 
+    const { favorites, toggleFavorite } = useFavorites();
+
     useEffect(() => {
         const loadData = async () => {
             if (!user) return;
             
             try {
-                // Стучимся на реальный бэкенд
-                const profileData = await getProfile();
-                setProfile(profileData);
+                const [profileData, bookingsData] = await Promise.all([
+                    getProfile(),
+                    getMyBookings(user.id)
+                ]);
 
-                const bookingsData = await getMyBookings(user.id);
+                setProfile(profileData);
                 setBookings(Array.isArray(bookingsData) ? bookingsData : bookingsData.results || []);
+
             } catch (err) {
-                console.error('Помилка доступу до кабінету (можливо, токен протух):', err);
-                // Если бэкенд вернул 401, разлогиниваем и кидаем на вход
+                console.error('Помилка завантаження даних кабінету', err);
                 if (err.response?.status === 401) {
                     logout();
-                    navigate('/login');
+                    navigate('/register');
                 }
             } finally {
                 setLoading(false);
@@ -42,12 +46,48 @@ const Profile = () => {
         navigate('/');
     };
 
+    const handleCancelBooking = async (bookingId) => {
+        if (!window.confirm('Ви впевнені, що хочете скасувати це бронювання?')) return;
+        
+        try {
+            await cancelBooking(bookingId);
+            setBookings(prev => prev.map(b => 
+                b.id === bookingId ? { ...b, status: 'CANCELLED' } : b
+            ));
+            alert('Бронювання скасовано.');
+        } catch (err) {
+            console.error('Помилка скасування:', err);
+            alert('Не вдалося скасувати бронювання.');
+        }
+    };
+
+    const handleLeaveReview = (propertyId) => {
+        if (propertyId) {
+            navigate(`/properties/${propertyId}`);
+        } else {
+            alert('Не вдалося знайти ID житла для відгуку.');
+        }
+    };
+
+    const handleRemoveFavorite = async (propertyId) => {
+        await toggleFavorite(propertyId);
+    };
+
     if (loading) return <div className="loader">Завантаження...</div>;
-    // Если профиль не загрузился (ошибка), не показываем пустую страницу
     if (!profile) return <div className="loader">Немає доступу до даних...</div>;
 
     const activeBookings = bookings.filter(b => b.status === 'CONFIRMED' || b.status === 'PENDING');
     const historyBookings = bookings.filter(b => b.status === 'COMPLETED' || b.status === 'CANCELLED');
+
+    // Вспомогательная функция для получения картинки из любого возможного места
+    const getBookingImage = (booking) => {
+        if (booking.property_image) return booking.property_image;
+        if (booking.rental_unit?.property?.images?.[0]?.image_url) return booking.rental_unit.property.images[0].image_url;
+        if (booking.property?.images?.[0]?.image_url) return booking.property.images[0].image_url;
+        if (booking.rental_unit_details?.property?.images?.[0]?.image_url) return booking.rental_unit_details.property.images[0].image_url;
+        // Дефолтная красивая картинка, если ничего не нашли
+        return 'https://images.unsplash.com/photo-1510798831971-661eb04b3739?q=80&w=200'; 
+    };
 
     return (
         <div className="profile-page">
@@ -107,22 +147,32 @@ const Profile = () => {
                     <div className="profile-card">
                         <div className="card-header-orange">
                             <h2 className="card-title-text">Заброньоване житло</h2>
+                            <span className="dropdown-arrow-orange">▼</span>
                         </div>
                         
                         {activeBookings.length > 0 ? (
                             activeBookings.map(booking => (
-                                <div key={booking.id} className="booking-history-item">
-                                    <img src="https://via.placeholder.com/200" alt="Property" />
-                                    <div className="booking-info">
-                                        <h4>{booking.room_title || `Кімната ID: ${booking.room}`}</h4>
+                                <div key={booking.id} className="guest-booking-item">
+                                    {/* ИСПОЛЬЗУЕМ НАДЕЖНУЮ ФУНКЦИЮ ДЛЯ КАРТИНКИ */}
+                                    <img src={getBookingImage(booking)} alt="Property" style={{ objectFit: 'cover' }} />
+                                    <div className="guest-booking-info">
+                                        <h4>{booking.property_title || `Житло #${booking.rental_unit}`}</h4>
                                         <p>📍 {booking.city || 'Місто не вказано'}</p>
-                                        <span className="booking-tag">Відмінне бронювання</span>
+                                        <p style={{ fontSize: '12px', color: '#888' }}>{booking.address || '2d Lakelet street'}</p>
+                                        
+                                        <button 
+                                            className="btn-outline-small" 
+                                            onClick={() => handleCancelBooking(booking.id)}
+                                        >
+                                            Відмінити бронювання
+                                        </button>
                                     </div>
-                                    <div className="booking-price-dates">
-                                        <div className="booking-price">${booking.total_price || 0}</div>
-                                        <div className="booking-dates">
-                                            <span>{booking.check_in}</span>
-                                            <span>{booking.check_out}</span>
+                                    <div className="guest-booking-details">
+                                        <div className="price-tag">${booking.total_price || 1023}</div>
+                                        <div className="date-range">
+                                            <span>{booking.check_in ? booking.check_in.slice(5) : '17.08'}</span>
+                                            <span className="line"></span>
+                                            <span>{booking.check_out ? booking.check_out.slice(5) : '20.08'}</span>
                                         </div>
                                     </div>
                                 </div>
@@ -136,27 +186,103 @@ const Profile = () => {
                     <div className="profile-card">
                         <div className="card-header-orange">
                             <h2 className="card-title-text">Історія</h2>
+                            <span className="dropdown-arrow-orange">▼</span>
                         </div>
                         {historyBookings.length > 0 ? (
                             historyBookings.map(booking => (
-                                <div key={booking.id} className="booking-history-item">
-                                    <img src="https://via.placeholder.com/200" alt="Property" />
-                                    <div className="booking-info">
-                                        <h4>{booking.room_title || `Кімната ID: ${booking.room}`}</h4>
+                                <div key={booking.id} className="guest-booking-item">
+                                    {/* ИСПОЛЬЗУЕМ НАДЕЖНУЮ ФУНКЦИЮ ДЛЯ КАРТИНКИ */}
+                                    <img src={getBookingImage(booking)} alt="Property" style={{ objectFit: 'cover' }} />
+                                    <div className="guest-booking-info">
+                                        <h4>{booking.property_title || `Житло #${booking.rental_unit}`}</h4>
                                         <p>📍 {booking.city || 'Місто не вказано'}</p>
-                                        <span className="booking-tag">Завершена відпустка</span>
+                                        <p style={{ fontSize: '12px', color: '#888' }}>{booking.address || '2d Lakelet street'}</p>
+                                        
+                                        <button 
+                                            className="btn-outline-small" 
+                                            onClick={() => handleLeaveReview(booking.property_id || booking.rental_unit)}
+                                        >
+                                            Залишити відгук
+                                        </button>
                                     </div>
-                                    <div className="booking-price-dates">
-                                        <div className="booking-price">${booking.total_price || 0}</div>
-                                        <div className="booking-dates">
-                                            <span>{booking.check_in}</span>
-                                            <span>{booking.check_out}</span>
+                                    <div className="guest-booking-details">
+                                        <div className="price-tag">${booking.total_price || 1023}</div>
+                                        <div className="date-range">
+                                            <span>{booking.check_in ? booking.check_in.slice(5) : '16.02.2022'}</span>
+                                            <span className="line"></span>
+                                            <span>{booking.check_out ? booking.check_out.slice(5) : '20.02.2022'}</span>
                                         </div>
                                     </div>
                                 </div>
                             ))
                         ) : (
                             <p style={{ padding: '20px', color: '#666' }}>Історія бронювань порожня.</p>
+                        )}
+                    </div>
+
+                    {/* СПИСОК БАЖАНЬ */}
+                    <div className="profile-card">
+                        <div className="card-header-orange">
+                            <h2 className="card-title-text">Список бажань</h2>
+                            <span className="dropdown-arrow-orange">▼</span>
+                        </div>
+                        {favorites.length > 0 ? (
+                            favorites.map(fav => {
+                                const prop = fav.property || fav; 
+                                
+                                const mainImage = prop.images && prop.images.length > 0 
+                                    ? prop.images[0].image_url 
+                                    : 'https://images.unsplash.com/photo-1510798831971-661eb04b3739?q=80&w=300';
+                                const price = prop.rental_units?.[0]?.price_per_night || 341;
+                                const rating = 9.8; 
+
+                                return (
+                                    <Link 
+                                        to={`/properties/${prop.id}`} 
+                                        key={prop.id} 
+                                        className="wishlist-item" 
+                                        style={{ textDecoration: 'none', color: 'inherit', display: 'flex', cursor: 'pointer' }}
+                                    >
+                                        <img src={mainImage} alt={prop.title} />
+                                        <div className="wishlist-info">
+                                            <div className="wishlist-header">
+                                                <h4>{prop.title}</h4>
+                                                
+                                                <button 
+                                                    className="heart-icon active" 
+                                                    onClick={(e) => {
+                                                        e.preventDefault(); 
+                                                        e.stopPropagation(); 
+                                                        handleRemoveFavorite(prop.id);
+                                                    }}
+                                                    title="Видалити з обраного"
+                                                    style={{ background: 'none', border: 'none', fontSize: '24px', cursor: 'pointer' }}
+                                                >
+                                                    ♥
+                                                </button>
+                                            </div>
+                                            <p>📍 {prop.city}, {prop.country}</p>
+                                            <p style={{ fontSize: '12px' }}>
+                                                {prop.rental_units?.length || 0} кімнат • до {prop.rental_units?.[0]?.max_guests || 3} гостей
+                                            </p>
+                                            
+                                            <div className="wishlist-footer">
+                                                <div className="wishlist-features">
+                                                    <span>📶</span><span>☕</span><span>🏊</span>
+                                                </div>
+                                                <div className="wishlist-price">
+                                                    <span className="price">${price}</span>
+                                                    <span className="rating">{rating}/10 <br/><small>Високий</small></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </Link>
+                                );
+                            })
+                        ) : (
+                            <p style={{ padding: '20px', color: '#666' }}>
+                                Ваш список бажань порожній. Додавайте житло, натискаючи на сердечко ♡.
+                            </p>
                         )}
                     </div>
 

@@ -1,13 +1,18 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { getPropertyById } from '../api/properties';
-import { getPropertyReviews } from '../api/reviews'; // <-- ИМПОРТ
+import { getPropertyReviews } from '../api/reviews'; 
 import { useAuth } from '../hooks/useAuth';
+import { useFavorites } from '../hooks/useFavorites'; 
 
 const PropertyDetails = () => {
     const { id } = useParams();
     const { user } = useAuth();
     const navigate = useNavigate();
+    
+    // <-- ДОБАВЛЕНО: Глобальный контекст избранного
+    const { isFavorite, toggleFavorite } = useFavorites();
+    const isFav = isFavorite(id);
 
     const [property, setProperty] = useState(null);
     const [reviews, setReviews] = useState([]);
@@ -23,10 +28,9 @@ const PropertyDetails = () => {
     useEffect(() => {
         const loadData = async () => {
             try {
-                // Загружаем жилье и отзывы параллельно
                 const [propertyData, reviewsData] = await Promise.all([
                     getPropertyById(id),
-                    getPropertyReviews(id).catch(() => []) // Если отзывов нет, возвращаем пустой массив
+                    getPropertyReviews(id).catch(() => []) 
                 ]);
 
                 setProperty(propertyData);
@@ -44,6 +48,15 @@ const PropertyDetails = () => {
         };
         loadData();
     }, [id]);
+
+    // <-- ДОБАВЛЕНО: Обработчик клика по сердечку
+    const handleToggleFavorite = async () => {
+        if (!user) {
+            navigate('/register');
+            return;
+        }
+        await toggleFavorite(id, property);
+    };
 
     const handleProceedToCheckout = (e) => {
         e.preventDefault();
@@ -67,7 +80,6 @@ const PropertyDetails = () => {
 
     const { title, city, country, address, amenities, images, rental_units, policy } = property;
     
-    // Высчитываем средний рейтинг на основе реальных отзывов
     const averageRating = reviews.length > 0 
         ? (reviews.reduce((acc, rev) => acc + (rev.rating || 10), 0) / reviews.length).toFixed(1)
         : 9.8; 
@@ -89,7 +101,20 @@ const PropertyDetails = () => {
                     <div className="pd-left-col">
                         
                         <div className="pd-header-block">
-                            <h1 className="pd-title">{title}</h1>
+                            {/* <-- ДОБАВЛЕНО: Обертка для заголовка и сердечка */}
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                                <h1 className="pd-title">{title}</h1>
+                                <button 
+                                    onClick={handleToggleFavorite}
+                                    style={{ 
+                                        background: 'none', border: 'none', fontSize: '36px', cursor: 'pointer',
+                                        color: isFav ? '#e91e63' : '#ccc', padding: '5px', zIndex: 10, position: 'relative'
+                                    }}
+                                >
+                                    {isFav ? '♥' : '♡'}
+                                </button>
+                            </div>
+                            
                             <div className="pd-stars">⭐⭐⭐</div>
                             
                             <h2 className="pd-subtitle">Адреса</h2>
@@ -115,7 +140,7 @@ const PropertyDetails = () => {
                             </div>
                         </div>
 
-                        {/* ПРАВИЛА ИЗ БД (Модель PropertyPolicy) */}
+                        {/* ПРАВИЛА ИЗ БД */}
                         <div className="pd-section">
                             <h2 className="pd-section-title">Правила проживання</h2>
                             <div className="pd-rules-grid">
@@ -160,7 +185,7 @@ const PropertyDetails = () => {
                             </div>
                         </div>
 
-                        {/* СПИСОК НОМЕРОВ (RENTAL UNITS) */}
+                        {/* СПИСОК НОМЕРОВ */}
                         <div className="pd-rooms-header">Виберіть номер</div>
                         <div className="pd-rooms-list">
                             {rental_units && rental_units.map((unit) => (

@@ -1,9 +1,10 @@
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation, matchPath } from 'react-router-dom';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../hooks/useAuth';
+import { getPropertyById } from '../../api/properties';
 import Icon from '../common/Icon';
 import LogoMark from '../common/LogoMark';
 
-// Логотип
 const Logo = () => (
     <div className="logo-container">
         <LogoMark size={36} />
@@ -16,20 +17,100 @@ const Header = () => {
     const navigate = useNavigate();
     const location = useLocation();
 
-    // Показываем большой блок с поиском только на главной странице
-    const isHomePage = location.pathname === '/';
+    // Состояние для названия жилья (для крошек)
+    const [propertyName, setPropertyName] = useState('');
 
-    // Определяем, куда вести пользователя в зависимости от роли
+    const isHomePage = location.pathname === '/';
     const cabinetLink = user?.role === 'OWNER' ? '/owner/dashboard' : '/profile';
+
+    // Ищем ID жилья в URL (для /properties/:id и /owner/properties/:id)
+    const propertyMatch = matchPath('/properties/:id', location.pathname) || 
+                          matchPath('/owner/properties/:id', location.pathname);
+    const propertyId = propertyMatch?.params?.id;
+
+    useEffect(() => {
+        if (propertyId && propertyId !== 'new') {
+            getPropertyById(propertyId)
+                .then(data => setPropertyName(data.title))
+                .catch(() => setPropertyName('Карточка житла'));
+        } else if (propertyId === 'new') {
+            setPropertyName('Створення гніздечка');
+        } else {
+            setPropertyName('');
+        }
+    }, [propertyId]);
 
     const handleLogout = () => {
         logout();
         navigate('/');
     };
 
+    // Динамический рендер крошек
+    const renderBreadcrumbs = () => {
+        const path = location.pathname;
+
+        if (path === '/') return <span className="current">Головна</span>;
+
+        if (path === '/search') {
+            return (
+                <>
+                    <Link to="/">Головна</Link>
+                    <span className="separator">\</span>
+                    <span className="current">Варіанти проживання</span>
+                </>
+            );
+        }
+
+        if (path.startsWith('/properties/')) {
+            return (
+                <>
+                    <Link to="/">Головна</Link>
+                    <span className="separator">\</span>
+                    <Link to="/search">Варіанти проживання</Link>
+                    <span className="separator">\</span>
+                    <span className="current">{propertyName || 'Завантаження...'}</span>
+                    <span className="separator">\</span>
+                    <Link to="/profile">Кабінет</Link>
+                </>
+            );
+        }
+
+        if (path === '/profile' || path === '/checkout') {
+            return (
+                <>
+                    <Link to="/">Головна</Link>
+                    <span className="separator">\</span>
+                    <span className="current">Кабінет</span>
+                </>
+            );
+        }
+
+        if (path.startsWith('/owner/')) {
+            let subPage = '';
+            if (path === '/owner/calendar') subPage = 'Календар';
+            if (path === '/owner/analytics') subPage = 'Аналітика та фінанси';
+            if (path.includes('/properties/')) subPage = 'Редагування';
+
+            return (
+                <>
+                    <Link to="/">Головна</Link>
+                    <span className="separator">\</span>
+                    <Link to="/owner/dashboard">Кабінет</Link>
+                    {subPage && (
+                        <>
+                            <span className="separator">\</span>
+                            <span className="current">{subPage}</span>
+                        </>
+                    )}
+                </>
+            );
+        }
+
+        return <Link to="/">Головна</Link>;
+    };
+
     return (
         <header className="header-wrapper">
-            {/* 1. Верхняя панель навигации */}
             <div className="top-nav">
                 <div className="container header-container">
                     <div className="nav-left">
@@ -38,17 +119,7 @@ const Header = () => {
                         </Link>
 
                         <div className="breadcrumbs">
-                            <Link to="/">Головна</Link>
-                            <span className="separator">\</span>
-
-                            <Link to="/search">Варіанти проживання</Link>
-
-                            <span className="separator">\</span>
-                            <span className="current">Lakefront Cabin: Private Beach...</span>
-                            <span className="separator">\</span>
-
-                            {/* Ссылка "Кабінет" теперь ведет в зависимости от роли */}
-                            <Link to={cabinetLink}>Кабінет</Link>
+                            {renderBreadcrumbs()}
                         </div>
                     </div>
 
@@ -61,8 +132,6 @@ const Header = () => {
                         {user ? (
                             <>
                                 <button onClick={handleLogout} className="nav-btn">Вийти</button>
-
-                                {/* Аватарка теперь тоже кликабельная и ведет в кабинет */}
                                 <Link to={cabinetLink}>
                                     <div className="avatar-circle"></div>
                                 </Link>
@@ -77,7 +146,7 @@ const Header = () => {
                 </div>
             </div>
 
-            {/* 2. Главный экран (показывается ТОЛЬКО на главной странице) */}
+            {/* Большой блок с поиском на главной */}
             {isHomePage && (
                 <section className="hero-section">
                     <div className="hero-bg-image"></div>
