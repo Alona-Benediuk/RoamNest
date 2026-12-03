@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../hooks/useAuth';
+import { useFavorites } from '../../hooks/useFavorites';
 import './PropertyListItem.css';
 
 const FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1499793983690-e29da59ef1c2?q=80&w=800&auto=format&fit=crop';
@@ -45,9 +46,25 @@ const HeartIcon = ({ filled }) => (
 );
 
 const PropertyListItem = ({ property, nights = 7 }) => {
-    const [isFavorite, setIsFavorite] = useState(false);
+    const navigate = useNavigate();
+    const { user } = useAuth();
+    const { isFavorite, toggleFavorite } = useFavorites();
+    
+    const isFav = isFavorite(property.id);
     const item = toListData(property);
     const link = `/properties/${property.id}`;
+
+    const handleFavoriteClick = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        
+        if (!user) {
+            navigate('/register');
+            return;
+        }
+        // ИСПРАВЛЕНО: Передаем объект property вторым аргументом!
+        await toggleFavorite(property.id, property); 
+    };
 
     return (
         <article className="rn-list-card">
@@ -84,13 +101,14 @@ const PropertyListItem = ({ property, nights = 7 }) => {
                 )}
 
                 <button
-                    type="button"
+                    type="button" 
                     className="rn-list-card__heart"
-                    onClick={() => setIsFavorite((v) => !v)}
-                    aria-label={isFavorite ? 'Видалити з обраного' : 'Додати до обраного'}
-                    aria-pressed={isFavorite}
+                    onClick={handleFavoriteClick}
+                    aria-label={isFav ? 'Видалити з обраного' : 'Додати до обраного'}
+                    aria-pressed={isFav}
+                    style={{ cursor: 'pointer', zIndex: 10, position: 'relative' }}
                 >
-                    <HeartIcon filled={isFavorite} />
+                    <HeartIcon filled={isFav} />
                 </button>
 
                 <div className="rn-list-card__footer">

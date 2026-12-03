@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getMyBookings, cancelBooking } from '../api/bookings';
 import { getPropertyById } from '../api/properties';
-import { getFavorites } from '../api/cabinet';
+import { useFavorites } from '../hooks/useFavorites';
 import CabinetLayout from '../components/cabinet/CabinetLayout';
 import CabinetSidebar from '../components/cabinet/CabinetSidebar';
 import CabinetSection from '../components/cabinet/CabinetSection';
@@ -20,7 +20,7 @@ const Profile = () => {
     const { user, profile, setProfile, card, loading, handleLogout } = useCabinetData();
     const [bookings, setBookings] = useState([]);
     const [places, setPlaces] = useState({});
-    const [favorites, setFavorites] = useState([]);
+    const { favorites } = useFavorites(); // спільний список обраного (FavoritesContext)
 
     const [reload, setReload] = useState(0);
 
@@ -36,7 +36,6 @@ const Profile = () => {
             setPlaces(Object.fromEntries(loaded.filter(Boolean).map((p) => [p.id, p])));
         };
         load();
-        getFavorites().then((d) => setFavorites(asList(d))).catch(() => {});
     }, [user, reload]);
 
     const handleCancel = async (id) => {

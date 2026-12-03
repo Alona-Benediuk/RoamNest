@@ -7,7 +7,7 @@ const ProtectedRoute = ({ allowedRoles }) => {
     if (loading) return <div className="loader">Завантаження...</div>;
 
     if (!isAuthenticated) {
-        return <Navigate to="/login" replace />;
+        return <Navigate to="/register" replace />;
     }
 
     if (allowedRoles && !allowedRoles.includes(user.role)) {

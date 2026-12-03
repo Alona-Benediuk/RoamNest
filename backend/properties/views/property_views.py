@@ -25,6 +25,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ..models import Amenity, Category, Property, RentalUnit
+from ..geocoding import (
+    get_city_center_coordinates,
+    calculate_distance,
+    AddressNotFoundError,
+    GeocodingServiceError,
+)
 from ..serializers import PropertyListSerializer
 
 
@@ -87,6 +93,28 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    def calculate_property_distance(self, latitude, longitude, city, country):
+        try:
+            center_latitude, center_longitude = get_city_center_coordinates(
+                city,
+                country,
+            )
+
+            return calculate_distance(
+                latitude,
+                longitude,
+                center_latitude,
+                center_longitude,
+            )
+
+        except AddressNotFoundError:
+            return None
+
+        except GeocodingServiceError as exc:
+            raise serializers.ValidationError({
+                "geocoding": str(exc)
+            })
+
     def create(self, validated_data):
         amenities = validated_data.pop("amenities", [])
         categories = validated_data.pop("categories", [])
@@ -117,10 +145,18 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
                     "geocoding": str(exc)
                 })
 
+        distance = self.calculate_property_distance(
+            latitude,
+            longitude,
+            validated_data["city"],
+            validated_data["country"],
+        )
+
         property_obj = Property.objects.create(
             **validated_data,
             latitude=latitude,
             longitude=longitude,
+            distance_from_city_center=distance,
         )
 
         property_obj.amenities.set(amenities)
@@ -174,6 +210,22 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
 
         for field, value in validated_data.items():
             setattr(instance, field, value)
+
+        location_changed = (
+            address_changed
+            or latitude is not None
+            or longitude is not None
+        )
+
+        if location_changed:
+            instance.distance_from_city_center = (
+                self.calculate_property_distance(
+                    instance.latitude,
+                    instance.longitude,
+                    instance.city,
+                    instance.country,
+                )
+            )
 
         instance.save()
 
@@ -333,6 +385,18 @@ class PropertyListAPIView(APIView):
         city = request.query_params.get("city")
         country = request.query_params.get("country")
         property_type = request.query_params.get("property_type")
+        distance_from_center = request.query_params.get(
+            "distance_from_center"
+        )
+        if distance_from_center not in (None, "1", "3", "5"):
+            return Response(
+                {
+                    "detail": (
+                        "distance_from_center must be 1, 3 or 5."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         guests = request.query_params.get("guests")
         min_price = request.query_params.get("min_price")
         max_price = request.query_params.get("max_price")
@@ -494,7 +558,12 @@ class PropertyListAPIView(APIView):
             properties = properties.filter(
                 property_type__iexact=property_type
             )
-
+        if distance_from_center:
+            properties = properties.filter(
+                distance_from_city_center__lte=Decimal(
+                    distance_from_center
+                )
+            )
         if category:
             properties = properties.filter(
                 categories__slug=category,
