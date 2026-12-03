@@ -1,27 +1,40 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { getPropertyById } from '../api/properties';
+import { getPropertyReviews } from '../api/reviews'; // <-- ИМПОРТ
 import { useAuth } from '../hooks/useAuth';
 
 const PropertyDetails = () => {
     const { id } = useParams();
     const { user } = useAuth();
     const navigate = useNavigate();
-    
+
     const [property, setProperty] = useState(null);
+    const [reviews, setReviews] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
-
-    // Состояния для формы
+    
+    // Состояния для формы бронирования
+    const [selectedUnit, setSelectedUnit] = useState(null);
     const [checkIn, setCheckIn] = useState('');
     const [checkOut, setCheckOut] = useState('');
     const [guests, setGuests] = useState(2);
 
     useEffect(() => {
-        const loadProperty = async () => {
+        const loadData = async () => {
             try {
-                const data = await getPropertyById(id);
-                setProperty(data);
+                // Загружаем жилье и отзывы параллельно
+                const [propertyData, reviewsData] = await Promise.all([
+                    getPropertyById(id),
+                    getPropertyReviews(id).catch(() => []) // Если отзывов нет, возвращаем пустой массив
+                ]);
+
+                setProperty(propertyData);
+                setReviews(Array.isArray(reviewsData) ? reviewsData : reviewsData.results || []);
+                
+                if (propertyData.rental_units && propertyData.rental_units.length > 0) {
+                    setSelectedUnit(propertyData.rental_units[0]);
+                }
             } catch (err) {
                 console.error(err);
                 setError('Не вдалося завантажити інформацію.');
@@ -29,34 +42,22 @@ const PropertyDetails = () => {
                 setLoading(false);
             }
         };
-        loadProperty();
+        loadData();
     }, [id]);
 
     const handleProceedToCheckout = (e) => {
         e.preventDefault();
-        
         if (!user) {
-            navigate('/login');
+            navigate('/register'); 
+            return;
+        }
+        if (!selectedUnit) {
+            alert('Будь ласка, оберіть номер.');
             return;
         }
 
-        // Проверяем, есть ли комнаты (rental_units) у помешкання
-        const roomId = property.rental_units && property.rental_units.length > 0 ? property.rental_units[0].id : null;
-        
-        if (!roomId) {
-            alert('На жаль, для цього помешкання ще не додано жодної кімнати для бронювання.');
-            return;
-        }
-
-        // Переходим на страницу оформления, передавая данные через state
         navigate('/checkout', {
-            state: {
-                property,
-                roomId,
-                checkIn,
-                checkOut,
-                guests
-            }
+            state: { property, roomId: selectedUnit.id, checkIn, checkOut, guests }
         });
     };
 
@@ -64,127 +65,158 @@ const PropertyDetails = () => {
     if (error) return <div className="error-text">{error}</div>;
     if (!property) return <div>Об'єкт не знайдено</div>;
 
-    // Деструктуризация данных из БД
-    const { title, city, country, address, price_per_night, description, main_image, amenities, images } = property;
+    const { title, city, country, address, amenities, images, rental_units, policy } = property;
     
-    // Берем картинки из базы, если есть, иначе используем главную
-    const galleryImages = images && images.length > 0 
-        ? images.map(img => img.image) 
-        : [main_image, main_image, main_image]; 
+    // Высчитываем средний рейтинг на основе реальных отзывов
+    const averageRating = reviews.length > 0 
+        ? (reviews.reduce((acc, rev) => acc + (rev.rating || 10), 0) / reviews.length).toFixed(1)
+        : 9.8; 
 
-    // +++ ИСПРАВЛЕНО: Берем цену из rental_units, так как она переехала туда
-    const displayPrice = property.rental_units?.[0]?.price_per_night || price_per_night || 3341;
+    const mainImage = images && images.length > 0 ? images[0].image_url : 'https://via.placeholder.com/1200x600';
 
     return (
         <div className="property-details-page">
-            {/* Верхнее фоновое изображение */}
-            <div className="pd-hero" style={{ backgroundImage: `url(${main_image || ''})` }}>
+            <div className="pd-hero" style={{ backgroundImage: `url(${mainImage})` }}>
                 <div className="pd-hero-overlay"></div>
                 <div className="container pd-hero-container">
-                    <button className="btn-back-pill-white" onClick={() => navigate(-1)}>
-                        ↩ Назад
-                    </button>
+                    <button className="btn-back-pill-white" onClick={() => navigate(-1)}>↩ Назад</button>
                 </div>
             </div>
 
             <div className="container pd-main-content">
-                {/* Заголовок и адрес */}
-                <div className="pd-header">
-                    <h1 className="pd-title">{title}</h1>
-                    <p className="pd-address">
-                        📍 {address ? `${address}, ` : ''}{city}, {country}
-                    </p>
-                </div>
-
-                {/* Плашки с удобствами из БД */}
-                {amenities && amenities.length > 0 && (
-                    <div className="pd-amenities-list">
-                        {amenities.map((amenity, index) => (
-                            <span key={index} className="pd-amenity-pill">
-                                ✓ {amenity.name || amenity}
-                            </span>
-                        ))}
-                    </div>
-                )}
-
-                {/* Двухколоночная верстка */}
                 <div className="pd-layout">
                     
-                    {/* ЛЕВАЯ КОЛОНКА */}
                     <div className="pd-left-col">
                         
-                        {/* Галерея */}
-                        <div className="pd-gallery">
-                            <img src={galleryImages[0]} alt="Фото 1" className="pd-gallery-main" />
-                            {galleryImages[1] && <img src={galleryImages[1]} alt="Фото 2" className="pd-gallery-side" />}
-                            {galleryImages[2] && <img src={galleryImages[2]} alt="Фото 3" className="pd-gallery-side" />}
-                        </div>
-
-                        {/* Темно-зеленые карточки */}
-                        <div className="pd-features-grid">
-                            <div className="pd-feature-card">
-                                <h4>Зручності</h4>
-                                <p>Об'єкт обладнаний усім необхідним для комфортного проживання.</p>
-                            </div>
-                            <div className="pd-feature-card">
-                                <h4>Розташування</h4>
-                                <p>Зручне розташування в місті {city}.</p>
-                            </div>
-                            <div className="pd-feature-card">
-                                <h4>Опис</h4>
-                                <p>{description ? description.substring(0, 80) + '...' : 'Опис відсутній.'}</p>
+                        <div className="pd-header-block">
+                            <h1 className="pd-title">{title}</h1>
+                            <div className="pd-stars">⭐⭐⭐</div>
+                            
+                            <h2 className="pd-subtitle">Адреса</h2>
+                            <div className="pd-address-box">
+                                <div className="pd-address-icon">📍</div>
+                                <div className="pd-address-text">
+                                    <strong>{address}</strong>, {city}, {country}
+                                </div>
                             </div>
                         </div>
 
-                        {/* Опис */}
-                        <h2 className="pd-section-title">Опис</h2>
-                        <div className="pd-description-block">
-                            <p>{description || 'Власник ще не додав детальний опис.'}</p>
+                        {/* УДОБСТВА ИЗ БД */}
+                        <div className="pd-section">
+                            <h2 className="pd-section-title">Зручності</h2>
+                            <div className="pd-amenities-list">
+                                {amenities && amenities.map((amenity) => (
+                                    <span key={amenity.id} className="pd-amenity-pill">
+                                        {amenity.name === 'Басейн' ? '🏊' : 
+                                            amenity.name === 'Wi-Fi' ? '📶' : 
+                                            amenity.name === 'Парковка' ? '🚗' : '✓'} {amenity.name}
+                                    </span>
+                                ))}
+                            </div>
                         </div>
 
-                        {/* Блок із запитанням */}
-                        <h2 className="pd-section-title" style={{ marginTop: '40px' }}>Є запитання?</h2>
-                        <div className="pd-question-box">
-                            <div className="pd-avatar-small"></div>
-                            <input type="text" placeholder="Напишіть запитання..." className="pd-question-input" />
+                        {/* ПРАВИЛА ИЗ БД (Модель PropertyPolicy) */}
+                        <div className="pd-section">
+                            <h2 className="pd-section-title">Правила проживання</h2>
+                            <div className="pd-rules-grid">
+                                <div className="pd-rule-card">
+                                    <strong>Заїзд:</strong> після {policy?.check_in_time ? policy.check_in_time.slice(0, 5) : '14:00'}<br/>
+                                    <strong>Виїзд:</strong> до {policy?.check_out_time ? policy.check_out_time.slice(0, 5) : '12:00'}
+                                </div>
+                                <div className="pd-rule-card">
+                                    <strong>Мінімальний вік:</strong> {policy?.minimum_age || 18} років
+                                </div>
+                                <div className="pd-rule-card">
+                                    <strong>Діти:</strong> {policy?.children_allowed ? `дозволено (від ${policy.children_min_age} р.)` : 'заборонено'}
+                                </div>
+                                <div className="pd-rule-card">
+                                    <strong>Тварини:</strong> {policy?.pets_allowed ? 'дозволено' : 'заборонено'}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* ОТЗЫВЫ ИЗ БД */}
+                        <div className="pd-section pd-reviews-section">
+                            <h2 className="pd-section-title">Відгуки</h2>
+                            <div className="pd-reviews-header">
+                                <div className="pd-score-big">{averageRating}<span>/10</span></div>
+                                <p style={{ color: '#888' }}>На основі {reviews.length} відгуків</p>
+                            </div>
+                            
+                            <div className="pd-reviews-cards">
+                                {reviews.length > 0 ? (
+                                    reviews.map((review) => (
+                                        <div key={review.id} className="pd-review-card">
+                                            <div className="review-author">
+                                                <span>{review.rating || 10}/10</span> Відмінно<br/>
+                                                <small>{review.user_name || 'Гість'}, {new Date(review.created_at).toLocaleDateString()}</small>
+                                            </div>
+                                            <p>{review.comment || 'Чудове місце!'}</p>
+                                        </div>
+                                    ))
+                                ) : (
+                                    <p style={{ color: '#666' }}>Ще немає відгуків про це житло.</p>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* СПИСОК НОМЕРОВ (RENTAL UNITS) */}
+                        <div className="pd-rooms-header">Виберіть номер</div>
+                        <div className="pd-rooms-list">
+                            {rental_units && rental_units.map((unit) => (
+                                <div key={unit.id} className="pd-room-item">
+                                    <div className="pd-room-left">
+                                        <img src={unit.images?.[0]?.image_url || mainImage} alt={unit.title} />
+                                        <h3>{unit.title || 'Номер «Стандарт»'}</h3>
+                                        <div className="pd-room-specs">
+                                            <span>👥 до {unit.max_guests} гостей</span>
+                                        </div>
+                                    </div>
+
+                                    <div className="pd-room-right">
+                                        <div className="pd-tariff-card">
+                                            <div className="pd-tariff-info">
+                                                <div className="tariff-title"><span className="check">✔</span> Стандартний тариф</div>
+                                            </div>
+                                            <div className="pd-tariff-price">
+                                                <div className="price-val">${unit.price_per_night}</div>
+                                                <div className="price-sub">за ніч</div>
+                                                <button 
+                                                    className="btn-select-room" 
+                                                    onClick={() => { setSelectedUnit(unit); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                                                >
+                                                    Обрати
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
                         </div>
 
                     </div>
 
-                    {/* ПРАВАЯ КОЛОНКА (Форма бронирования) */}
+                    {/* ПРАВАЯ КОЛОНКА */}
                     <div className="pd-right-col">
-                        <div className="pd-sidebar-new">
-                            
+                        <div className="pd-booking-sidebar">
                             <div className="pd-availability-pill">
-                                <span className="check-icon">✓</span> Ваші дати доступні!
+                                <span className="check-icon">✓</span> Дати доступні
                             </div>
-                            
-                            <button className="pd-heart-icon">♡</button>
 
-                            <form className="pd-booking-form-new" onSubmit={handleProceedToCheckout}>
+                            <form onSubmit={handleProceedToCheckout} className="pd-booking-form">
                                 <div className="pd-inputs-row">
                                     <div className="pd-input-card">
                                         <span className="pd-input-icon">📅</span>
                                         <div className="pd-input-content">
                                             <label>В'їзд</label>
-                                            <input 
-                                                type="date" 
-                                                required 
-                                                value={checkIn} 
-                                                onChange={(e) => setCheckIn(e.target.value)} 
-                                            />
+                                            <input type="date" required value={checkIn} onChange={(e) => setCheckIn(e.target.value)} />
                                         </div>
                                     </div>
                                     <div className="pd-input-card">
                                         <span className="pd-input-icon">📅</span>
                                         <div className="pd-input-content">
                                             <label>Виїзд</label>
-                                            <input 
-                                                type="date" 
-                                                required 
-                                                value={checkOut} 
-                                                onChange={(e) => setCheckOut(e.target.value)} 
-                                            />
+                                            <input type="date" required value={checkOut} onChange={(e) => setCheckOut(e.target.value)} />
                                         </div>
                                     </div>
                                 </div>
@@ -196,53 +228,20 @@ const PropertyDetails = () => {
                                         <input 
                                             type="number" 
                                             min="1" 
+                                            max={selectedUnit?.max_guests || 10}
                                             value={guests} 
-                                            onChange={(e) => setGuests(e.target.value)} 
+                                            onChange={(e) => setGuests(parseInt(e.target.value))} 
                                         />
-                                        <span className="pd-input-sub">2 особи</span>
                                     </div>
                                 </div>
 
                                 <div className="pd-price-section">
-                                    <div className="pd-price-main">${displayPrice}</div>
-                                    <div className="pd-price-sub">${displayPrice} за ніч</div>
-                                    <div className="pd-price-sub">Усі податки та збори включено</div>
+                                    <div className="pd-price-main">${selectedUnit?.price_per_night || 0}</div>
+                                    <div className="pd-price-sub">за ніч</div>
                                 </div>
 
-                                <button type="submit" className="pd-btn-dali">
-                                    Далі
-                                </button>
+                                <button type="submit" className="pd-btn-dali">Далі</button>
                             </form>
-
-                            {/* Блок Скасування */}
-                            <div className="pd-cancel-section">
-                                <h3>Скасування</h3>
-                                <hr className="pd-divider" />
-                                
-                                <div className="pd-timeline">
-                                    <div className="timeline-point">
-                                        <span className="timeline-label">13 лист.</span>
-                                        <div className="timeline-dot"></div>
-                                    </div>
-                                    <div className="timeline-line"></div>
-                                    <div className="timeline-point">
-                                        <span className="timeline-label">29 лист.</span>
-                                        <div className="timeline-dot"></div>
-                                    </div>
-                                    <div className="timeline-line"></div>
-                                    <div className="timeline-point">
-                                        <span className="timeline-label">Заїзд</span>
-                                        <div className="timeline-dot"></div>
-                                    </div>
-                                </div>
-                                
-                                <div className="pd-timeline-texts">
-                                    <span>Повне повернення</span>
-                                    <span>Часткове повернення</span>
-                                    <span>Повернення відсутнє</span>
-                                </div>
-                            </div>
-
                         </div>
                     </div>
 
