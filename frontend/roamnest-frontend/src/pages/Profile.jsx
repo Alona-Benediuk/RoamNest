@@ -1,168 +1,130 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { getProfile } from '../api/profile';
-import { getMyBookings } from '../api/bookings';
-import { useAuth } from '../hooks/useAuth';
+import { Link } from 'react-router-dom';
+import { getMyBookings, cancelBooking } from '../api/bookings';
+import { getPropertyById } from '../api/properties';
+import { getFavorites } from '../api/cabinet';
+import CabinetLayout from '../components/cabinet/CabinetLayout';
+import CabinetSidebar from '../components/cabinet/CabinetSidebar';
+import CabinetSection from '../components/cabinet/CabinetSection';
+import ChatPreview from '../components/cabinet/ChatPreview';
+import PropertyListItem from '../components/property/PropertyListItem';
+import useCabinetData, { asList, mainImage } from '../components/cabinet/useCabinetData';
 
+const ACTIVE = ['PENDING', 'CONFIRMED'];
+const STATUS = { PENDING: 'Очікує підтвердження', CONFIRMED: 'Підтверджено', CANCELLED: 'Скасовано', COMPLETED: 'Завершено' };
+
+const shortDate = (s) => (s ? s.split('-').reverse().slice(0, 2).join('.') : '');
+
+// Кабінет гостя
 const Profile = () => {
-    const { user, logout } = useAuth();
-    const navigate = useNavigate();
-    
-    const [profile, setProfile] = useState(null);
+    const { user, profile, setProfile, card, loading, handleLogout } = useCabinetData();
     const [bookings, setBookings] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const [places, setPlaces] = useState({});
+    const [favorites, setFavorites] = useState([]);
+
+    const [reload, setReload] = useState(0);
 
     useEffect(() => {
-        const loadData = async () => {
-            if (!user) return;
-            
-            try {
-                // Стучимся на реальный бэкенд
-                const profileData = await getProfile();
-                setProfile(profileData);
+        if (!user) return;
+        const load = async () => {
+            const list = asList(await getMyBookings(user.id).catch(() => []));
+            setBookings(list);
 
-                const bookingsData = await getMyBookings(user.id);
-                setBookings(Array.isArray(bookingsData) ? bookingsData : bookingsData.results || []);
-            } catch (err) {
-                console.error('Помилка доступу до кабінету (можливо, токен протух):', err);
-                // Если бэкенд вернул 401, разлогиниваем и кидаем на вход
-                if (err.response?.status === 401) {
-                    logout();
-                    navigate('/login');
-                }
-            } finally {
-                setLoading(false);
-            }
+            // фото й місто житла для кожного бронювання
+            const ids = [...new Set(list.map((b) => b.property_id).filter(Boolean))];
+            const loaded = await Promise.all(ids.map((id) => getPropertyById(id).catch(() => null)));
+            setPlaces(Object.fromEntries(loaded.filter(Boolean).map((p) => [p.id, p])));
         };
-        loadData();
-    }, [user, logout, navigate]);
+        load();
+        getFavorites().then((d) => setFavorites(asList(d))).catch(() => {});
+    }, [user, reload]);
 
-    const handleLogout = () => {
-        logout();
-        navigate('/');
+    const handleCancel = async (id) => {
+        if (!window.confirm('Скасувати це бронювання?')) return;
+        try {
+            await cancelBooking(id);
+            setReload((r) => r + 1);
+        } catch (err) {
+            alert(err.response?.data?.detail || 'Не вдалося скасувати бронювання.');
+        }
     };
 
     if (loading) return <div className="loader">Завантаження...</div>;
-    // Если профиль не загрузился (ошибка), не показываем пустую страницу
     if (!profile) return <div className="loader">Немає доступу до даних...</div>;
 
-    const activeBookings = bookings.filter(b => b.status === 'CONFIRMED' || b.status === 'PENDING');
-    const historyBookings = bookings.filter(b => b.status === 'COMPLETED' || b.status === 'CANCELLED');
+    const active = bookings.filter((b) => ACTIVE.includes(b.status));
+    const history = bookings.filter((b) => !ACTIVE.includes(b.status));
+
+    const bookingRow = (b, isHistory) => {
+        const place = places[b.property_id];
+        return (
+            <article className="rn-cab-item" key={b.id}>
+                <img className="rn-cab-item__img" src={mainImage(place)} alt="" />
+                <div className="rn-cab-item__body">
+                    <Link to={`/properties/${b.property_id}`} className="rn-cab-item__title">{b.property_title || place?.title}</Link>
+                    <p className="rn-cab-item__meta">{[place?.city, place?.country].filter(Boolean).join(', ')}</p>
+                    <p className="rn-cab-item__meta">{b.rental_unit_title}</p>
+                    <span className="rn-cab-item__price">${Math.round(b.total_price || 0)}</span>
+
+                    <div className="rn-cab-item__bottom">
+                        {isHistory ? (
+                            b.status === 'COMPLETED'
+                                ? <Link to={`/properties/${b.property_id}`} className="rn-cab-item__action">Залишити відгук</Link>
+                                : <span className="rn-cab-status">{STATUS[b.status] || b.status}</span>
+                        ) : (
+                            <button type="button" className="rn-cab-item__action rn-cab-item__action--outline" onClick={() => handleCancel(b.id)}>
+                                Відмінити бронювання
+                            </button>
+                        )}
+                        <span className={`rn-cab-dates ${isHistory ? 'rn-cab-dates--past' : ''}`}>
+                            <span>{shortDate(b.check_in)}</span><i /><span>{shortDate(b.check_out)}</span>
+                        </span>
+                    </div>
+                </div>
+            </article>
+        );
+    };
 
     return (
-        <div className="profile-page">
-            <div className="container profile-layout">
-                
-                {/* ЛЕВАЯ КОЛОНКА (Сайдбар) */}
-                <aside className="profile-sidebar">
-                    <button className="btn-back-pill-white profile-back" onClick={() => navigate(-1)}>
-                        ↩ Назад
-                    </button>
+        <CabinetLayout
+            sidebar={
+                <CabinetSidebar profile={profile} card={card} onProfileSaved={setProfile} onLogout={handleLogout}>
+                    <Link to="/my-reviews" className="rn-cab-btn">Мої відгуки</Link>
+                </CabinetSidebar>
+            }
+        >
+            <CabinetSection title="Чат">
+                <ChatPreview text="Тут з’являться повідомлення від власників житла, яке ви забронювали." />
+            </CabinetSection>
 
-                    <div className="profile-avatar">
-                        <div style={{ width: '100%', height: '100%', backgroundColor: '#d1c7b8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '50px', color: '#fff' }}>
-                            {profile.first_name ? profile.first_name[0] : 'U'}
-                        </div>
+            <CabinetSection
+                title="Заброньоване житло"
+                items={active}
+                visible={1}
+                renderItem={(b) => bookingRow(b, false)}
+                empty="У вас немає активних бронювань."
+            />
+
+            <CabinetSection
+                title="Історія"
+                items={history}
+                visible={2}
+                renderItem={(b) => bookingRow(b, true)}
+                empty="Історія бронювань порожня."
+            />
+
+            <CabinetSection
+                title="Список бажань"
+                items={favorites}
+                visible={1}
+                renderItem={(f) => (
+                    <div className="rn-cab-wish" key={f.id}>
+                        <PropertyListItem property={f.property} />
                     </div>
-
-                    <div className="profile-info-section">
-                        <h3 className="profile-section-title">Загальна інформація <span className="info-icon">ⓘ</span></h3>
-                        <div className="info-grid">
-                            <div className="info-item">
-                                <span className="info-label">Ім'я</span>
-                                <span className="info-value">{profile.first_name || '—'}</span>
-                            </div>
-                            <div className="info-item">
-                                <span className="info-label">Прізвище</span>
-                                <span className="info-value">{profile.last_name || '—'}</span>
-                            </div>
-                            <div className="info-item">
-                                <span className="info-label">Роль</span>
-                                <span className="info-value">{profile.role || 'USER'}</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="profile-info-section">
-                        <h3 className="profile-section-title">Контакти</h3>
-                        <div className="info-item">
-                            <span className="info-label">Телефон</span>
-                            <span className="info-value">{profile.phone || 'Не вказано'}</span>
-                        </div>
-                        <div className="info-item" style={{ marginTop: '10px' }}>
-                            <span className="info-label">Пошта</span>
-                            <span className="info-value">{profile.email || user?.email || '—'}</span>
-                        </div>
-                    </div>
-
-                    <div className="profile-actions">
-                        <button className="btn-outline" onClick={handleLogout}>Вихід</button>
-                    </div>
-                </aside>
-
-                {/* ПРАВАЯ КОЛОНКА (Контент) */}
-                <main className="profile-main">
-                    
-                    {/* Заброньоване житло */}
-                    <div className="profile-card">
-                        <div className="card-header-orange">
-                            <h2 className="card-title-text">Заброньоване житло</h2>
-                        </div>
-                        
-                        {activeBookings.length > 0 ? (
-                            activeBookings.map(booking => (
-                                <div key={booking.id} className="booking-history-item">
-                                    <img src="https://via.placeholder.com/200" alt="Property" />
-                                    <div className="booking-info">
-                                        <h4>{booking.room_title || `Кімната ID: ${booking.room}`}</h4>
-                                        <p>📍 {booking.city || 'Місто не вказано'}</p>
-                                        <span className="booking-tag">Відмінне бронювання</span>
-                                    </div>
-                                    <div className="booking-price-dates">
-                                        <div className="booking-price">${booking.total_price || 0}</div>
-                                        <div className="booking-dates">
-                                            <span>{booking.check_in}</span>
-                                            <span>{booking.check_out}</span>
-                                        </div>
-                                    </div>
-                                </div>
-                            ))
-                        ) : (
-                            <p style={{ padding: '20px', color: '#666' }}>У вас немає активних бронювань.</p>
-                        )}
-                    </div>
-
-                    {/* Історія */}
-                    <div className="profile-card">
-                        <div className="card-header-orange">
-                            <h2 className="card-title-text">Історія</h2>
-                        </div>
-                        {historyBookings.length > 0 ? (
-                            historyBookings.map(booking => (
-                                <div key={booking.id} className="booking-history-item">
-                                    <img src="https://via.placeholder.com/200" alt="Property" />
-                                    <div className="booking-info">
-                                        <h4>{booking.room_title || `Кімната ID: ${booking.room}`}</h4>
-                                        <p>📍 {booking.city || 'Місто не вказано'}</p>
-                                        <span className="booking-tag">Завершена відпустка</span>
-                                    </div>
-                                    <div className="booking-price-dates">
-                                        <div className="booking-price">${booking.total_price || 0}</div>
-                                        <div className="booking-dates">
-                                            <span>{booking.check_in}</span>
-                                            <span>{booking.check_out}</span>
-                                        </div>
-                                    </div>
-                                </div>
-                            ))
-                        ) : (
-                            <p style={{ padding: '20px', color: '#666' }}>Історія бронювань порожня.</p>
-                        )}
-                    </div>
-
-                </main>
-            </div>
-        </div>
+                )}
+                empty="Додавайте житло в обране сердечком — воно з’явиться тут."
+            />
+        </CabinetLayout>
     );
 };
 

@@ -11,10 +11,11 @@ import PropertyDetails from './pages/PropertyDetails';
 import BookingCheckout from './pages/BookingCheckout';
 import Profile from './pages/Profile';
 import MyBookings from './pages/MyBookings';
+import MyReviews from './pages/MyReviews';
 
 // Импорты для владельца
 import OwnerDashboard from './pages/owner/OwnerDashboard';
-import OwnerBookings from './pages/owner/OwnerBookings'; 
+import OwnerBookings from './pages/owner/OwnerBookings';
 import OwnerPropertyDetails from './pages/owner/OwnerPropertyDetails';
 import OwnerCalendar from './pages/owner/OwnerCalendar';
 import OwnerAnalytics from './pages/owner/OwnerAnalytics'; // <-- ДОБАВЛЕН ИМПОРТ
@@ -34,7 +35,7 @@ function App() {
                         <Route path="/search" element={<Search />} />
                         <Route path="/properties/:id" element={<PropertyDetails />} />
                         <Route path="/login" element={<Login />} />
-                        <Route path="/register" element={<Register />} /> 
+                        <Route path="/register" element={<Register />} />
                     </Route>
 
                     {/* Защищенные маршруты (USER, OWNER, ADMIN) */}
@@ -42,6 +43,7 @@ function App() {
                         <Route element={<Layout />}>
                             <Route path="/profile" element={<Profile />} />
                             <Route path="/my-bookings" element={<MyBookings />} />
+                            <Route path="/my-reviews" element={<MyReviews />} />
                             <Route path="/checkout" element={<BookingCheckout />} />
                         </Route>
                     </Route>
