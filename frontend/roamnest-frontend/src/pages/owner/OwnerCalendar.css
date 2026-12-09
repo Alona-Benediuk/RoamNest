@@ -1,0 +1,137 @@
+/* =========================================================
+   Календар власника
+   ========================================================= */
+
+.rn-ocal {
+    --c-green: #26382E;
+    --c-orange: #FA9B00;
+    --c-peach: #FFE4B9;
+    --c-light: #FFF6EC;
+
+    position: relative;
+    overflow: hidden;
+    min-height: 80vh;
+    padding: clamp(80px, 6vw, 100px) clamp(16px, 3.5vw, 64px) clamp(40px, 4vw, 64px);
+    background: var(--c-light);
+    color: var(--c-green);
+}
+.rn-ocal::before,
+.rn-ocal::after {
+    content: '';
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(120px);
+    pointer-events: none;
+}
+.rn-ocal::before { width: 520px; height: 520px; top: 20%; left: -260px; background: rgba(255, 152, 0, 0.35); }
+.rn-ocal::after { width: 560px; height: 560px; top: 0; right: -260px; background: rgba(252, 192, 95, 0.55); }
+
+.rn-ocal > * { position: relative; z-index: 1; max-width: 1500px; margin-left: auto; margin-right: auto; }
+
+.rn-ocal__top { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
+
+.rn-ocal__back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: calc(-1 * clamp(16px, 3.5vw, 64px));
+    padding: 6px 24px 6px clamp(20px, 3.5vw, 60px);
+    border: none;
+    border-radius: 0 50px 50px 0;
+    background: var(--c-peach);
+    color: var(--c-green);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.rn-ocal__crumbs {
+    padding: 5px 16px;
+    border: 1.5px solid #FFC151;
+    border-radius: 50px;
+    font-size: 12px;
+}
+.rn-ocal__crumbs a { color: inherit; }
+.rn-ocal__crumbs span { color: var(--c-orange); }
+
+/* велика рамка календаря з радіусом 80 */
+.rn-ocal__box {
+    position: relative;
+    padding: 6px;
+    border-radius: 60px;
+    background: #FFFEF4;
+}
+.rn-ocal__box .rn-cal { border-radius: 56px; padding: clamp(18px, 2vw, 32px); }
+.rn-ocal__box .rn-cal__day { width: clamp(30px, 2.8vw, 46px); font-size: clamp(14px, 1.3vw, 20px); }
+.rn-ocal__box .rn-cal__week { min-height: clamp(40px, 3.4vw, 56px); }
+.rn-ocal__box .rn-cal__item { min-height: 46px; }
+.rn-ocal__box .rn-cal__item img { width: 76px; height: 46px; }
+
+.rn-ocal__set { border: none; cursor: pointer; font: inherit; font-size: 14px; }
+
+/* темно-зелена «Керування датами» */
+.rn-ocal__manage {
+    flex: 1;
+    max-width: 520px;
+    padding: 5px 20px;
+    border-radius: 50px;
+    background: var(--c-green);
+    color: var(--c-light);
+    font-size: 15px;
+    font-weight: 600;
+    text-align: center;
+}
+
+.rn-ocal__save {
+    position: absolute;
+    top: clamp(16px, 1.8vw, 28px);
+    right: clamp(18px, 2vw, 32px);
+    z-index: 2;
+    padding: 6px 26px;
+    border: 3px solid var(--c-light);
+    border-radius: 14px;
+    background: var(--c-orange);
+    color: var(--c-light);
+    font: inherit;
+    font-size: clamp(18px, 1.5vw, 24px);
+    font-weight: 600;
+    cursor: pointer;
+}
+/* у режимі керування пошук ховаємо — на його місці «Зберегти» */
+.rn-ocal__box.is-manage .rn-cal__search { visibility: hidden; }
+
+.rn-ocal__bottom {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 0 clamp(18px, 2vw, 32px) 18px;
+}
+
+/* перемикач «Закриті дати» */
+.rn-ocal__switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 20px 5px 6px;
+    border-radius: 50px;
+    background: linear-gradient(90deg, #9BAF8A, #3F8F5F);
+    color: #FFF;
+    font-size: 16px;
+    cursor: pointer;
+    opacity: 0.75;
+}
+.rn-ocal__switch.is-on { opacity: 1; background: linear-gradient(90deg, #A8E0B0, #1F8A4C); }
+.rn-ocal__switch input { position: absolute; opacity: 0; }
+.rn-ocal__knob { width: 26px; height: 26px; border-radius: 50%; background: var(--c-light); }
+.rn-ocal__switch input:focus-visible + .rn-ocal__knob { outline: 2px solid var(--c-orange); }
+
+.rn-ocal__hint { font-size: 12px; opacity: 0.75; }
+.rn-ocal__msg { padding: 0 0 14px; font-size: 13px; text-align: center; }
+
+@media (max-width: 760px) {
+    .rn-ocal__save { position: static; display: block; margin: 10px auto; }
+    .rn-ocal__box.is-manage .rn-cal__search { display: none; }
+}
