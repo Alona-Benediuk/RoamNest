@@ -1,4 +1,22 @@
 import axiosClient from './axiosClient';
+import { getOwnerProperties } from './owner';
+import { getPropertyById } from './properties';
+
+// Своє житло (навіть неопубліковане, статус NEW) беремо зі списку власника,
+// бо публічне /api/properties/:id/ віддає лише опубліковане. Чуже — з публічного.
+export const getOwnerPropertyById = async (id, userId) => {
+    if (userId) {
+        try {
+            const data = await getOwnerProperties(userId);
+            const list = Array.isArray(data) ? data : data?.results || [];
+            const own = list.find((p) => String(p.id) === String(id));
+            if (own) return own;
+        } catch {
+            // якщо не вдалося — спробуємо публічний запит нижче
+        }
+    }
+    return getPropertyById(id);
+};
 
 // кімната
 export const updateRoom = async (roomId, data) => {

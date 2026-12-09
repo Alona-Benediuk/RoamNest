@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { MapContainer, TileLayer, CircleMarker } from 'react-leaflet';
-import { getPropertyById, getAmenities, updateProperty } from '../../api/properties';
+import { getAmenities, updateProperty } from '../../api/properties';
 import { getPropertyReviews } from '../../api/reviews';
 import { getOwnerBookings } from '../../api/owner';
-import { updateRoom, savePolicy, uploadPropertyImage } from '../../api/ownerProperty';
+import { updateRoom, savePolicy, uploadPropertyImage, getOwnerPropertyById } from '../../api/ownerProperty';
 import { useAuth } from '../../hooks/useAuth';
 import Icon from '../../components/common/Icon';
 import LogoMark from '../../components/common/LogoMark';
@@ -92,7 +92,7 @@ const OwnerPropertyView = () => {
     useEffect(() => {
         const load = async () => {
             try {
-                const p = await getPropertyById(id);
+                const p = await getOwnerPropertyById(id, user?.id);
                 setProperty(p);
                 setDraft(toDraft(p));
             } catch (err) {
