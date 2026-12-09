@@ -15,7 +15,8 @@ import MyReviews from './pages/MyReviews';
 // Импорты для владельца
 import OwnerDashboard from './pages/owner/OwnerDashboard';
 import OwnerBookings from './pages/owner/OwnerBookings';
-import OwnerPropertyDetails from './pages/owner/OwnerPropertyDetails';
+import OwnerPropertyForm from './pages/owner/OwnerPropertyForm';
+import OwnerPropertyView from './pages/owner/OwnerPropertyView';
 import OwnerCalendar from './pages/owner/OwnerCalendar';
 import OwnerAnalytics from './pages/owner/OwnerAnalytics';
 
@@ -50,13 +51,14 @@ function App() {
                         <Route element={<ProtectedRoute allowedRoles={['OWNER']} />}>
                             <Route element={<Layout />}>
                                 <Route path="/owner/dashboard" element={<OwnerDashboard />} />
-                                <Route path="/owner/bookings" element={<OwnerBookings />} /> 
+                                <Route path="/owner/bookings" element={<OwnerBookings />} />
                                 <Route path="/owner/calendar" element={<OwnerCalendar />} />
                                 <Route path="/owner/analytics" element={<OwnerAnalytics />} />
-                                
+
                                 {/* ВАЖНО: маршрут "new" должен идти ПЕРЕД маршрутом ":id" */}
-                                <Route path="/owner/properties/new" element={<OwnerPropertyDetails />} />
-                                <Route path="/owner/properties/:id" element={<OwnerPropertyDetails />} />
+                                <Route path="/owner/properties/new" element={<OwnerPropertyForm />} />
+                                <Route path="/owner/properties/:id" element={<OwnerPropertyView />} />
+                                <Route path="/owner/properties/:id/edit" element={<OwnerPropertyForm />} />
                             </Route>
                         </Route>
 

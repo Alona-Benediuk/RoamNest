@@ -127,6 +127,17 @@ const MyReviews = () => {
     const [places, setPlaces] = useState({});
     const [loading, setLoading] = useState(true);
 
+    // висота шапки сайту → CSS-змінна, щоб вкладка «Мої відгуки» стикувалась із нею
+    useEffect(() => {
+        const nav = document.querySelector('.top-nav');
+        if (!nav) return undefined;
+        const update = () => document.documentElement.style.setProperty('--rn-nav-h', `${nav.offsetHeight}px`);
+        update();
+        const ro = new ResizeObserver(update);
+        ro.observe(nav);
+        return () => ro.disconnect();
+    }, []);
+
     useEffect(() => {
         if (!user) return;
         const load = async () => {

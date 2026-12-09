@@ -1,144 +1,104 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
-import { getOwnerBookings } from '../../api/owner';
+import { getOwnerBookings, getOwnerProperties } from '../../api/owner';
+import OwnerMonthCalendar from '../../components/cabinet/OwnerMonthCalendar';
+import { asList } from '../../components/cabinet/useCabinetData';
+import './OwnerCalendar.css';
+
+// Бекенду для закритих дат ще немає — поки зберігаємо їх у цьому браузері
+const storageKey = (userId) => `rn-closed-dates-${userId}`;
+const readClosed = (userId) => {
+    try { return new Set(JSON.parse(localStorage.getItem(storageKey(userId)) || '[]')); } catch { return new Set(); }
+};
 
 const OwnerCalendar = () => {
     const navigate = useNavigate();
     const { user } = useAuth();
-    
-    // Состояние для переключения вкладок (Керування / Встановити)
-    const [activeTab, setActiveTab] = useState('manage'); 
+    const [properties, setProperties] = useState([]);
     const [bookings, setBookings] = useState([]);
+    const [checked, setChecked] = useState([]);
+    const [manage, setManage] = useState(false);
+    const [closeMode, setCloseMode] = useState(false);
+    const [closed, setClosed] = useState(() => (user ? readClosed(user.id) : new Set()));
+    const [message, setMessage] = useState('');
 
     useEffect(() => {
-        // Загружаем реальные бронирования с бэкенда
-        if (user) {
-            getOwnerBookings(user.id)
-                .then(data => setBookings(Array.isArray(data) ? data : data.results || []))
-                .catch(console.error);
-        }
+        if (!user) return;
+        getOwnerProperties(user.id).then((d) => {
+            const list = asList(d);
+            setProperties(list);
+            setChecked(list.map((p) => p.id));
+        }).catch(() => {});
+        getOwnerBookings(user.id).then((d) => setBookings(asList(d))).catch(() => {});
     }, [user]);
 
+    const toggleDay = (key) => {
+        if (!closeMode) return;
+        setClosed((prev) => {
+            const next = new Set(prev);
+            if (next.has(key)) next.delete(key); else next.add(key);
+            return next;
+        });
+        setMessage('');
+    };
+
+    const save = () => {
+        try {
+            localStorage.setItem(storageKey(user.id), JSON.stringify([...closed]));
+            setMessage('Збережено (поки лише в цьому браузері)');
+        } catch {
+            setMessage('Не вдалося зберегти');
+        }
+        setManage(false);
+        setCloseMode(false);
+    };
+
+    const headAction = manage ? (
+        <span className="rn-ocal__manage">Керування датами</span>
+    ) : (
+        <button type="button" className="rn-cal__pill rn-ocal__set" onClick={() => setManage(true)}>Встановити дати</button>
+    );
+
     return (
-        <div className="calendar-page">
-            <div className="container">
-                <button className="btn-back-pill-white profile-back" onClick={() => navigate(-1)}>
-                    ↩ Назад
+        <div className="rn-ocal">
+            <div className="rn-ocal__top">
+                <button type="button" className="rn-ocal__back" onClick={() => navigate(-1)}>
+                    <span aria-hidden="true">↰</span> Назад
                 </button>
+                <nav className="rn-ocal__crumbs">
+                    <Link to="/">Головна</Link>\<Link to="/owner/dashboard">Кабінет</Link>\<span>Календар</span>
+                </nav>
+            </div>
 
-                <div className="calendar-header-area">
-                    <h1 className="calendar-main-title">Календар</h1>
-                    <button className="btn-save-calendar">Зберегти</button>
-                </div>
+            <div className={`rn-ocal__box ${manage ? 'is-manage' : ''}`}>
+                {manage && (
+                    <button type="button" className="rn-ocal__save" onClick={save}>Зберегти</button>
+                )}
 
-                {/* Вкладки */}
-                <div className="calendar-tabs">
-                    <button 
-                        className={`cal-tab ${activeTab === 'manage' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('manage')}
-                    >
-                        {activeTab === 'manage' ? 'Керування датами' : 'Встановити дати'}
-                    </button>
-                    <button className="cal-year">2026</button>
-                </div>
+                <OwnerMonthCalendar
+                    properties={properties}
+                    bookings={bookings}
+                    checked={manage ? checked : undefined}
+                    onCheck={manage ? setChecked : undefined}
+                    closed={closed}
+                    onDayClick={manage && closeMode ? toggleDay : undefined}
+                    headAction={headAction}
+                />
 
-                <div className="calendar-layout">
-                    {/* ЛЕВАЯ ЧАСТЬ - СЕТКА КАЛЕНДАРЯ */}
-                    <div className="calendar-main-grid">
-                        <div className="calendar-days-header">
-                            <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Нд</span>
-                        </div>
-                        
-                        <div className="calendar-grid">
-                            {/* Пустые ячейки для выравнивания (если месяц начинается не с понедельника) */}
-                            <div className="cal-day empty">29</div>
-                            <div className="cal-day empty">30</div>
-                            
-                            {/* Дни месяца */}
-                            {[...Array(31)].map((_, i) => {
-                                const day = i + 1;
-                                // Примеры стилей для разных дней, как на макете
-                                const isBlocked = day === 27 || day === 28;
-                                const isSelected = day === 14 || day === 15 || day === 16 || day === 17 || day === 18 || day === 19;
-                                const isLightBlue = day >= 20 && day <= 26;
-                                
-                                return (
-                                    <div 
-                                        key={day} 
-                                        className={`cal-day 
-                                            ${isBlocked ? 'blocked' : ''} 
-                                            ${isSelected ? 'selected-range' : ''}
-                                            ${isLightBlue ? 'light-blue' : ''}
-                                        `}
-                                    >
-                                        {day}
-                                    </div>
-                                );
-                            })}
-                        </div>
-
-                        <div className="calendar-legend">
-                            <span className="legend-dot green"></span> Вільні дати
-                            <span className="legend-dot grey"></span> Заблоковані
-                        </div>
+                {manage && (
+                    <div className="rn-ocal__bottom">
+                        <label className={`rn-ocal__switch ${closeMode ? 'is-on' : ''}`}>
+                            <input type="checkbox" checked={closeMode} onChange={(e) => setCloseMode(e.target.checked)} />
+                            <span className="rn-ocal__knob" />
+                            Закриті дати
+                        </label>
+                        <span className="rn-ocal__hint">
+                            {closeMode ? 'Натискайте на дні, щоб закрити або відкрити їх для бронювання' : 'Увімкніть, щоб позначати закриті дати'}
+                        </span>
                     </div>
-
-                    {/* ПРАВАЯ ЧАСТЬ - СПИСОК СОБЫТИЙ */}
-                    <div className="calendar-side-events">
-                        <div className="cal-events-header">
-                            <span>Обрати всі</span>
-                            <span>✓</span>
-                        </div>
-                        
-                        <div className="cal-events-list">
-                            {bookings.length > 0 ? (
-                                bookings.map((booking, idx) => (
-                                    <div key={booking.id} className={`cal-event-card color-${idx % 3}`}>
-                                        <div className="event-info">
-                                            <span className="event-title">{booking.room_title || `Бронь #${booking.id}`}</span>
-                                            <span className="event-dates">{booking.check_in} - {booking.check_out}</span>
-                                        </div>
-                                        <span className="event-check">✓</span>
-                                    </div>
-                                ))
-                            ) : (
-                                <>
-                                    {/* Заглушки для красоты, если бронирований нет */}
-                                    <div className="cal-event-card color-0">
-                                        <div className="event-info">
-                                            <span className="event-title">Lakefront Cabin...</span>
-                                            <span className="event-dates">15 тра - 18 тра</span>
-                                        </div>
-                                        <span className="event-check">✓</span>
-                                    </div>
-                                    <div className="cal-event-card color-1">
-                                        <div className="event-info">
-                                            <span className="event-title">Lakefront Cabin...</span>
-                                            <span className="event-dates">16 тра - 20 тра</span>
-                                        </div>
-                                        <span className="event-check">✓</span>
-                                    </div>
-                                    <div className="cal-event-card color-2">
-                                        <div className="event-info">
-                                            <span className="event-title">Lakefront Cabin...</span>
-                                            <span className="event-dates">20 тра - 25 тра</span>
-                                        </div>
-                                        <span className="event-check">✓</span>
-                                    </div>
-                                </>
-                            )}
-                        </div>
-                    </div>
-                </div>
-
-                {/* Нижняя кнопка (как на первом скрине) */}
-                <div className="calendar-footer-action">
-                    <button className="btn-toggle-status">
-                        <span className="status-circle"></span> Закрити дати
-                    </button>
-                </div>
-                
+                )}
+                {message && <p className="rn-ocal__msg">{message}</p>}
             </div>
         </div>
     );
