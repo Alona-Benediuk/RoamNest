@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MapContainer, TileLayer, CircleMarker, useMap, useMapEvents } from 'react-leaflet';
-import { getPropertyById, getAmenities, createProperty, updateProperty } from '../../api/properties';
-import { createRoom, updateRoom, savePolicy, uploadPropertyImage, getCategories } from '../../api/ownerProperty';
+import { getAmenities, createProperty, updateProperty } from '../../api/properties';
+import { useAuth } from '../../hooks/useAuth';
+import { createRoom, updateRoom, savePolicy, uploadPropertyImage, getCategories, getOwnerPropertyById } from '../../api/ownerProperty';
 import { asList } from '../../components/cabinet/useCabinetData';
 import Icon from '../../components/common/Icon';
 import './OwnerPropertyForm.css';
@@ -166,6 +167,8 @@ const OwnerPropertyForm = () => {
     const { id } = useParams();
     const isEdit = Boolean(id);
     const navigate = useNavigate();
+    const { user } = useAuth();
+    const [published, setPublished] = useState(false); // номер можна опублікувати лише в опублікованому житлі
 
     const [form, setForm] = useState({
         title: '', property_type: 'APARTMENT', description: '', additional_information: '',
@@ -210,7 +213,8 @@ const OwnerPropertyForm = () => {
 
     useEffect(() => {
         if (!isEdit) return;
-        getPropertyById(id).then((p) => {
+        getOwnerPropertyById(id, user?.id).then((p) => {
+            setPublished(p.status === 'PUBLISHED');
             setForm((f) => ({
                 ...f,
                 title: p.title || '', property_type: p.property_type || 'APARTMENT',
@@ -230,7 +234,7 @@ const OwnerPropertyForm = () => {
             }));
             if (units.length) setRooms(units);
         }).catch(() => setError('Не вдалося завантажити об’єкт.')).finally(() => setLoading(false));
-    }, [id, isEdit]);
+    }, [id, isEdit, user?.id]);
 
     // замінює id англійських дублів на українські
     const norm = (ids) => [...new Set(ids.map((x) => amenAlias[x] ?? x))];
@@ -291,7 +295,7 @@ const OwnerPropertyForm = () => {
                     max_guests: r.max_guests, bedrooms: r.bedrooms, beds: r.beds, bathrooms: r.bathrooms,
                     rooms_count: 1,
                     amenities: norm(multi ? r.amenities : form.amenities),
-                    is_published: true,
+                    is_published: published,
                 };
                 const room = r.id ? await updateRoom(r.id, roomBody) : await createRoom(propertyId, roomBody);
                 setRoom(i, 'id', room.id); // щоб при повторі не створити номер вдруге
