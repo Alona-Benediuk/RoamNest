@@ -26,6 +26,8 @@ class Favorite(models.Model):
             )
         ]
         ordering = ["-created_at"]
+        verbose_name = "Обране"
+        verbose_name_plural = "Обране"
 
     def __str__(self):
         return f"{self.user} - {self.property}"

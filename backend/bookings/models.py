@@ -1,4 +1,4 @@
-
+﻿
 from django.conf import settings
 from django.db import models
 
@@ -6,12 +6,12 @@ from django.db import models
 class Booking(models.Model):
 
     class Status(models.TextChoices):
-        PENDING = "PENDING", "Pending"
-        CONFIRMED = "CONFIRMED", "Confirmed"
-        REJECTED = "REJECTED", "Rejected"
-        CANCELLED = "CANCELLED", "Cancelled"
-        COMPLETED = "COMPLETED", "Completed"
-        NO_SHOW = "NO_SHOW", "No show"
+        PENDING = "PENDING", "Очікує підтвердження"
+        CONFIRMED = "CONFIRMED", "Підтверджено"
+        REJECTED = "REJECTED", "Відхилено"
+        CANCELLED = "CANCELLED", "Скасовано"
+        COMPLETED = "COMPLETED", "Завершено"
+        NO_SHOW = "NO_SHOW", "Не з'явився"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
