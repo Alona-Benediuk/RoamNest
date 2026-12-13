@@ -4,7 +4,9 @@ from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
+from rest_framework.test import APITestCase
 
 from accounts.models import Profile
 from bookings.models import Booking
@@ -12,6 +14,177 @@ from properties.models import Property, RentalUnit
 
 from .models import Payment, PaymentMethod, Payout
 from .services import process_booking_payment
+
+
+class PaymentMethodDeleteAPITests(APITestCase):
+    def setUp(self):
+        self.guest = User.objects.create_user(
+            username="delete_card_guest",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.owner = User.objects.create_user(
+            username="delete_card_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Payment method test stay",
+            description="Payment method deletion test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="1 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.rental_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Payment method test apartment",
+            room_type="APARTMENT",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+        check_in = timezone.localdate() + timedelta(days=10)
+        self.booking = Booking.objects.create(
+            user=self.guest,
+            rental_unit=self.rental_unit,
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+            guests=1,
+            contact_name="Test Guest",
+            contact_phone="+380000000000",
+            contact_email="guest@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+        self.client.force_authenticate(self.guest)
+
+    def add_card(self, user=None, *, is_default=False):
+        today = timezone.localdate()
+        return PaymentMethod.objects.create(
+            user=user or self.guest,
+            cardholder_name="TEST GUEST",
+            brand=PaymentMethod.Brand.VISA,
+            last4="4242",
+            expiry_month=today.month,
+            expiry_year=today.year + 1,
+            status=PaymentMethod.Status.VERIFIED,
+            is_default=is_default,
+        )
+
+    def add_payment(self, payment_method):
+        return Payment.objects.create(
+            booking=self.booking,
+            payment_method=payment_method,
+            amount=self.booking.total_price,
+            status=Payment.Status.PENDING,
+        )
+
+    def delete_card(self, payment_method):
+        return self.client.delete(
+            reverse("payment-method-delete", args=[payment_method.pk])
+        )
+
+    def payment_snapshot(self, payment_ids):
+        return list(
+            Payment.objects.filter(pk__in=payment_ids)
+            .order_by("pk")
+            .values(
+                "pk",
+                "payment_method_id",
+                "booking_id",
+                "amount",
+                "currency",
+                "status",
+                "order_id",
+                "transaction_id",
+                "failure_reason",
+                "paid_at",
+            )
+        )
+
+    def test_delete_unused_card_returns_no_content(self):
+        card = self.add_card()
+
+        response = self.delete_card(card)
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(PaymentMethod.objects.filter(pk=card.pk).exists())
+        self.assertFalse(Payment.objects.filter(payment_method=card).exists())
+
+    def test_delete_card_used_by_one_payment_returns_conflict(self):
+        card = self.add_card()
+        payment = self.add_payment(card)
+        before = self.payment_snapshot([payment.pk])
+
+        response = self.delete_card(card)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.data,
+            {
+                "detail": (
+                    "This payment method cannot be deleted because it is "
+                    "used in existing payments."
+                )
+            },
+        )
+        self.assertTrue(PaymentMethod.objects.filter(pk=card.pk).exists())
+        self.assertEqual(self.payment_snapshot([payment.pk]), before)
+
+    def test_delete_card_used_by_multiple_payments_returns_conflict(self):
+        card = self.add_card()
+        payments = [self.add_payment(card) for _ in range(2)]
+        payment_ids = [payment.pk for payment in payments]
+        before = self.payment_snapshot(payment_ids)
+
+        response = self.delete_card(card)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(PaymentMethod.objects.filter(pk=card.pk).exists())
+        self.assertEqual(self.payment_snapshot(payment_ids), before)
+
+    def test_deleting_default_card_selects_newest_verified_card(self):
+        default_card = self.add_card(is_default=True)
+        self.add_card()
+        newest_card = self.add_card()
+
+        response = self.delete_card(default_card)
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(PaymentMethod.objects.filter(pk=default_card.pk).exists())
+        newest_card.refresh_from_db()
+        self.assertTrue(newest_card.is_default)
+        self.assertEqual(
+            PaymentMethod.objects.filter(
+                user=self.guest,
+                status=PaymentMethod.Status.VERIFIED,
+                is_default=True,
+            ).count(),
+            1,
+        )
+
+    def test_cannot_delete_another_users_card(self):
+        other_user = User.objects.create_user(username="another_card_owner")
+        Profile.objects.create(user=other_user, role=Profile.Role.USER)
+        card = self.add_card(user=other_user)
+
+        response = self.delete_card(card)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(PaymentMethod.objects.filter(pk=card.pk).exists())
+
+    def test_owner_role_cannot_delete_payment_card(self):
+        card = self.add_card()
+        self.client.force_authenticate(self.owner)
+
+        response = self.delete_card(card)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(PaymentMethod.objects.filter(pk=card.pk).exists())
 
 
 class ProcessBookingPaymentTests(TestCase):

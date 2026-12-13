@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Count, F, Q, Sum
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 from rest_framework import status
@@ -217,31 +218,42 @@ class PaymentMethodDeleteAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        with transaction.atomic():
-            payment_method = PaymentMethod.objects.select_for_update().filter(
-                pk=pk,
-                user=request.user,
-            ).first()
-
-            if payment_method is None:
-                return Response(
-                    {"detail": "Payment method not found."},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-
-            was_default = payment_method.is_default
-
-            payment_method.delete()
-
-            if was_default:
-                next_card = PaymentMethod.objects.select_for_update().filter(
+        try:
+            with transaction.atomic():
+                payment_method = PaymentMethod.objects.select_for_update().filter(
+                    pk=pk,
                     user=request.user,
-                    status=PaymentMethod.Status.VERIFIED,
-                ).order_by("-created_at").first()
+                ).first()
 
-                if next_card:
-                    next_card.is_default = True
-                    next_card.save(update_fields=["is_default"])
+                if payment_method is None:
+                    return Response(
+                        {"detail": "Payment method not found."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+
+                was_default = payment_method.is_default
+
+                payment_method.delete()
+
+                if was_default:
+                    next_card = PaymentMethod.objects.select_for_update().filter(
+                        user=request.user,
+                        status=PaymentMethod.Status.VERIFIED,
+                    ).order_by("-created_at").first()
+
+                    if next_card:
+                        next_card.is_default = True
+                        next_card.save(update_fields=["is_default"])
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "This payment method cannot be deleted because it is "
+                        "used in existing payments."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
