@@ -1,10 +1,10 @@
 ﻿
-from django.db.models import Sum
 from django.utils import timezone
 
 from rest_framework import serializers
 
 from .models import Booking
+from .availability import maximum_simultaneous_occupancy
 
 
 class BookingSerializer(serializers.ModelSerializer):
@@ -86,24 +86,29 @@ class BookingSerializer(serializers.ModelSerializer):
 
         # HOTEL: одне бронювання займає одну кімнату.
         if property_type == "HOTEL":
+            max_occupied_rooms = maximum_simultaneous_occupancy(
+                overlapping_bookings.only("check_in", "check_out"),
+                check_in,
+                check_out,
+                lambda booking: 1,
+            )
             return (
-                overlapping_bookings.count()
-                < rental_unit.rooms_count
+                max_occupied_rooms < rental_unit.rooms_count
             )
 
         # HOSTEL: кожен гість займає одне ліжко.
         if property_type == "HOSTEL":
-            occupied_beds = (
-                overlapping_bookings.aggregate(
-                    total_guests=Sum("guests")
-                )["total_guests"]
-                or 0
+            max_occupied_beds = maximum_simultaneous_occupancy(
+                overlapping_bookings.only(
+                    "check_in",
+                    "check_out",
+                    "guests",
+                ),
+                check_in,
+                check_out,
+                lambda booking: booking.guests,
             )
-
-            return (
-                occupied_beds + guests
-                <= rental_unit.rooms_count
-            )
+            return max_occupied_beds + guests <= rental_unit.rooms_count
 
         # APARTMENT, HOUSE, ROOM, VILLA:
         # одне бронювання на період.

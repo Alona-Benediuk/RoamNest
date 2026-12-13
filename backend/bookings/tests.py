@@ -1,8 +1,14 @@
 import uuid
-from datetime import timedelta
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest import skipUnless
 
 from django.contrib.auth.models import User
+from django.db import close_old_connections, connection, transaction
+from django.test import SimpleTestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -14,6 +20,379 @@ from properties.models import Property, RentalUnit
 from payments.models import Payment, PaymentMethod
 
 from .models import Booking
+from .serializers import BookingSerializer
+from .availability import maximum_simultaneous_occupancy
+
+
+class MaximumOccupancyUnitTests(SimpleTestCase):
+    def test_sweep_line_clips_earlier_booking_at_request_start(self):
+        bookings = [
+            SimpleNamespace(
+                check_in=date(2027, 1, 1),
+                check_out=date(2027, 1, 4),
+                guests=2,
+            ),
+            SimpleNamespace(
+                check_in=date(2027, 1, 4),
+                check_out=date(2027, 1, 6),
+                guests=3,
+            ),
+        ]
+
+        peak = maximum_simultaneous_occupancy(
+            bookings,
+            date(2027, 1, 3),
+            date(2027, 1, 6),
+            lambda booking: booking.guests,
+        )
+
+        self.assertEqual(peak, 3)
+
+    def test_checkout_is_exclusive_and_checkin_is_inclusive(self):
+        bookings = [
+            SimpleNamespace(
+                check_in=date(2027, 1, 1),
+                check_out=date(2027, 1, 3),
+                guests=5,
+            ),
+            SimpleNamespace(
+                check_in=date(2027, 1, 3),
+                check_out=date(2027, 1, 5),
+                guests=2,
+            ),
+        ]
+
+        peak = maximum_simultaneous_occupancy(
+            bookings,
+            date(2027, 1, 3),
+            date(2027, 1, 5),
+            lambda booking: booking.guests,
+        )
+
+        self.assertEqual(peak, 2)
+
+    def test_finished_booking_does_not_reduce_later_availability(self):
+        bookings = [
+            SimpleNamespace(
+                check_in=date(2027, 1, 1),
+                check_out=date(2027, 1, 3),
+                guests=4,
+            ),
+        ]
+
+        peak = maximum_simultaneous_occupancy(
+            bookings,
+            date(2027, 1, 3),
+            date(2027, 1, 5),
+            lambda booking: booking.guests,
+        )
+
+        self.assertEqual(peak, 0)
+
+
+class CapacityBookingAPITests(APITestCase):
+    def setUp(self):
+        self.guest = User.objects.create_user(
+            username="capacity_guest",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.property = Property.objects.create(
+            owner=self.guest,
+            title="Capacity test stay",
+            description="Capacity test",
+            property_type=Property.PropertyType.HOTEL,
+            address="2 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Test capacity unit",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=4,
+            rooms_count=2,
+            is_published=True,
+        )
+        self.start = timezone.localdate() + timedelta(days=30)
+        self.client.force_authenticate(self.guest)
+
+    def add_booking(self, start, end, guests=1, booking_status=None):
+        return Booking.objects.create(
+            user=self.guest,
+            rental_unit=self.unit,
+            check_in=start,
+            check_out=end,
+            guests=guests,
+            contact_name="Test Guest",
+            contact_phone="+380000000000",
+            contact_email="guest@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("100.00") * (end - start).days,
+            status=booking_status or Booking.Status.PENDING,
+        )
+
+    def booking_payload(self, start, end, guests=1):
+        return {
+            "rental_unit": self.unit.pk,
+            "check_in": start.isoformat(),
+            "check_out": end.isoformat(),
+            "guests": guests,
+            "contact_name": "New Guest",
+            "contact_phone": "+380000000000",
+            "contact_email": "new@example.com",
+        }
+
+    def test_hotel_creation_uses_peak_not_all_overlapping_bookings(self):
+        self.add_booking(self.start, self.start + timedelta(days=1))
+        self.add_booking(
+            self.start + timedelta(days=1),
+            self.start + timedelta(days=2),
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=2),
+                self.start + timedelta(days=4),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_hostel_creation_counts_guests_active_on_each_night(self):
+        self.property.property_type = Property.PropertyType.HOSTEL
+        self.property.save(update_fields=["property_type"])
+        self.unit.rooms_count = 4
+        self.unit.save(update_fields=["rooms_count"])
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=1),
+            guests=3,
+        )
+        self.add_booking(
+            self.start + timedelta(days=1),
+            self.start + timedelta(days=2),
+            guests=3,
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=2),
+                self.start + timedelta(days=4),
+                guests=2,
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_non_capacity_types_keep_one_booking_per_overlapping_period(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_hotel_rejects_request_when_peak_uses_all_rooms(self):
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=3),
+        )
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=3),
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=2),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_hostel_rejects_when_peak_beds_plus_request_exceeds_capacity(self):
+        self.property.property_type = Property.PropertyType.HOSTEL
+        self.property.save(update_fields=["property_type"])
+        self.unit.rooms_count = 4
+        self.unit.save(update_fields=["rooms_count"])
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+            guests=3,
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+                guests=2,
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_inactive_statuses_do_not_block_capacity_booking(self):
+        for booking_status in (
+            Booking.Status.CANCELLED,
+            Booking.Status.REJECTED,
+            Booking.Status.COMPLETED,
+            Booking.Status.NO_SHOW,
+        ):
+            with self.subTest(booking_status=booking_status):
+                self.add_booking(
+                    self.start,
+                    self.start + timedelta(days=2),
+                    booking_status=booking_status,
+                )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_pending_and_confirmed_bookings_both_consume_rooms(self):
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+            booking_status=Booking.Status.PENDING,
+        )
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+            booking_status=Booking.Status.CONFIRMED,
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "select_for_update concurrency requires PostgreSQL.",
+)
+class ConcurrentCapacityBookingTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.guest = User.objects.create_user(username="lock_guest")
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.property = Property.objects.create(
+            owner=self.guest,
+            title="Lock test stay",
+            description="Lock test",
+            property_type=Property.PropertyType.HOTEL,
+            address="4 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.unit = RentalUnit.objects.create(
+            property=self.property,
+            title="One room",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            rooms_count=1,
+            is_published=True,
+        )
+        self.start = timezone.localdate() + timedelta(days=50)
+
+    def test_second_transaction_rechecks_capacity_after_unit_lock(self):
+        first_has_lock = threading.Event()
+        second_attempting_lock = threading.Event()
+        allow_first_commit = threading.Event()
+
+        def first_request():
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    RentalUnit.objects.select_for_update().get(pk=self.unit.pk)
+                    first_has_lock.set()
+                    if not allow_first_commit.wait(timeout=10):
+                        raise TimeoutError("Second transaction did not start")
+                    Booking.objects.create(
+                        user=self.guest,
+                        rental_unit_id=self.unit.pk,
+                        check_in=self.start,
+                        check_out=self.start + timedelta(days=2),
+                        guests=1,
+                        contact_name="First",
+                        contact_phone="+380000000000",
+                        contact_email="first@example.com",
+                        price_per_night=Decimal("100.00"),
+                        total_price=Decimal("200.00"),
+                        status=Booking.Status.PENDING,
+                    )
+            finally:
+                close_old_connections()
+
+        def second_request():
+            close_old_connections()
+            try:
+                if not first_has_lock.wait(timeout=10):
+                    raise TimeoutError("First transaction did not lock unit")
+                with transaction.atomic():
+                    second_attempting_lock.set()
+                    unit = RentalUnit.objects.select_for_update().get(
+                        pk=self.unit.pk
+                    )
+                    return BookingSerializer.has_availability(
+                        unit,
+                        self.start,
+                        self.start + timedelta(days=2),
+                        guests=1,
+                    )
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(first_request)
+            second = executor.submit(second_request)
+            try:
+                self.assertTrue(first_has_lock.wait(timeout=10))
+                self.assertTrue(second_attempting_lock.wait(timeout=10))
+                allow_first_commit.set()
+                available = second.result(timeout=15)
+                first.result(timeout=15)
+            finally:
+                allow_first_commit.set()
+
+        self.assertFalse(available)
 
 
 class OwnerBookingPaymentAPITests(APITestCase):

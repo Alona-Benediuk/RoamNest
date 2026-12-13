@@ -2,22 +2,16 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import (
-    Count,
     Exists,
-    F,
-    IntegerField,
     Min,
     OuterRef,
     Prefetch,
     Q,
-    Subquery,
-    Sum,
-    Value,
 )
-from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from bookings.models import Booking
+from bookings.availability import maximum_simultaneous_occupancy
 
 from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -318,63 +312,60 @@ def _filter_available_rental_units(
         check_out__gt=check_in,
     )
 
-    # Кількість активних бронювань.
-    booking_count_subquery = (
-        overlapping_bookings
-        .order_by()
-        .values("rental_unit_id")
-        .annotate(total=Count("id"))
-        .values("total")[:1]
-    )
-
-    # Сумарна кількість гостей у HOSTEL.
-    occupied_beds_subquery = (
-        overlapping_bookings
-        .order_by()
-        .values("rental_unit_id")
-        .annotate(total=Sum("guests"))
-        .values("total")[:1]
-    )
-
-    rental_unit_query = rental_unit_query.annotate(
-        overlapping_booking_count=Coalesce(
-            Subquery(
-                booking_count_subquery,
-                output_field=IntegerField(),
-            ),
-            Value(0),
-        ),
-        occupied_beds=Coalesce(
-            Subquery(
-                occupied_beds_subquery,
-                output_field=IntegerField(),
-            ),
-            Value(0),
-        ),
-        has_overlapping_bookings=Exists(overlapping_bookings),
-    )
-
     hotel = Property.PropertyType.HOTEL
     hostel = Property.PropertyType.HOSTEL
 
-    # HOTEL: має залишатися хоча б одна вільна кімната.
-    # HOSTEL: має вистачати вільних ліжок для всіх гостей.
-    # Інші типи: не повинно бути жодного перетину бронювань.
+    # Score all capacity-based rental units in one booking query, then keep
+    # the ORM queryset for the remaining filters, ordering and prefetching.
+    capacity_units = list(
+        rental_unit_query.filter(
+            property__property_type__in=[hotel, hostel]
+        ).values_list("pk", "property__property_type", "rooms_count")
+    )
+    capacity_unit_ids = [row[0] for row in capacity_units]
+    bookings_by_unit = {unit_id: [] for unit_id in capacity_unit_ids}
+    if capacity_unit_ids:
+        active_bookings = Booking.objects.filter(
+            rental_unit_id__in=capacity_unit_ids,
+            status__in=[Booking.Status.PENDING, Booking.Status.CONFIRMED],
+            check_in__lt=check_out,
+            check_out__gt=check_in,
+        ).only("rental_unit_id", "check_in", "check_out", "guests")
+        for booking in active_bookings:
+            bookings_by_unit[booking.rental_unit_id].append(booking)
+
+    available_capacity_ids = []
+    for unit_id, property_type, rooms_count in capacity_units:
+        bookings = bookings_by_unit[unit_id]
+        if property_type == hotel:
+            peak = maximum_simultaneous_occupancy(
+                bookings,
+                check_in,
+                check_out,
+                lambda booking: 1,
+            )
+            is_available = peak < rooms_count
+        else:
+            peak = maximum_simultaneous_occupancy(
+                bookings,
+                check_in,
+                check_out,
+                lambda booking: booking.guests,
+            )
+            is_available = peak + guests <= rooms_count
+        if is_available:
+            available_capacity_ids.append(unit_id)
+
+    # Keep the existing no-overlap rule for every other property type.
+    non_capacity_units = rental_unit_query.annotate(
+        has_overlapping_bookings=Exists(overlapping_bookings),
+    ).filter(
+        ~Q(property__property_type__in=[hotel, hostel]),
+        has_overlapping_bookings=False,
+    )
     return rental_unit_query.filter(
-        Q(
-            property__property_type=hotel,
-            rooms_count__gt=F("overlapping_booking_count"),
-        )
-        |
-        Q(
-            property__property_type=hostel,
-            rooms_count__gte=F("occupied_beds") + Value(guests),
-        )
-        |
-        (
-            ~Q(property__property_type__in=[hotel, hostel])
-            & Q(has_overlapping_bookings=False)
-        )
+        Q(pk__in=available_capacity_ids)
+        | Q(pk__in=non_capacity_units.values("pk"))
     )
 
 
