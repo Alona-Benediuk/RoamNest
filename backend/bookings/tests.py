@@ -8,7 +8,7 @@ from unittest import skipUnless
 
 from django.contrib.auth.models import User
 from django.db import close_old_connections, connection, transaction
-from django.test import SimpleTestCase, TransactionTestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -22,6 +22,7 @@ from payments.models import Payment, PaymentMethod
 from .models import Booking
 from .serializers import BookingSerializer
 from .availability import maximum_simultaneous_occupancy
+from .admin import BookingAdmin
 
 
 class MaximumOccupancyUnitTests(SimpleTestCase):
@@ -393,6 +394,132 @@ class ConcurrentCapacityBookingTests(TransactionTestCase):
                 allow_first_commit.set()
 
         self.assertFalse(available)
+
+
+class BookingAdminCapacityTests(TestCase):
+    def setUp(self):
+        guest = User.objects.create_user(username="admin_capacity_guest")
+        Profile.objects.create(user=guest, role=Profile.Role.USER)
+        owner = User.objects.create_user(username="admin_capacity_owner")
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.property = Property.objects.create(
+            owner=owner,
+            title="Admin capacity stay",
+            description="Admin capacity test",
+            property_type=Property.PropertyType.HOTEL,
+            address="6 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Admin capacity unit",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            rooms_count=1,
+            is_published=True,
+        )
+        self.check_in = timezone.localdate() + timedelta(days=20)
+        self.active_booking = Booking.objects.create(
+            user=guest,
+            rental_unit=self.unit,
+            check_in=self.check_in,
+            check_out=self.check_in + timedelta(days=2),
+            guests=1,
+            contact_name="Active Guest",
+            contact_phone="+380000000000",
+            contact_email="active@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+        self.target_booking = Booking.objects.create(
+            user=guest,
+            rental_unit=self.unit,
+            check_in=self.check_in,
+            check_out=self.check_in + timedelta(days=2),
+            guests=1,
+            contact_name="Inactive Guest",
+            contact_phone="+380000000000",
+            contact_email="inactive@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.CANCELLED,
+        )
+
+    def activation_form_data(self):
+        return {
+            "user": self.target_booking.user_id,
+            "rental_unit": self.unit.pk,
+            "check_in": self.check_in.isoformat(),
+            "check_out": (self.check_in + timedelta(days=2)).isoformat(),
+            "guests": 1,
+            "contact_name": self.target_booking.contact_name,
+            "contact_phone": self.target_booking.contact_phone,
+            "contact_email": self.target_booking.contact_email,
+            "special_requests": "",
+            "price_per_night": "100.00",
+            "total_price": "200.00",
+            "status": Booking.Status.PENDING,
+        }
+
+    def activation_form(self, data):
+        return BookingAdmin.BookingAdminForm(
+            data=data,
+            instance=self.target_booking,
+        )
+
+    def test_admin_form_skips_capacity_check_when_required_field_is_missing(self):
+        for missing_field in ("check_in", "check_out", "guests"):
+            with self.subTest(missing_field=missing_field):
+                form_data = self.activation_form_data()
+                form_data.pop(missing_field)
+                form = self.activation_form(form_data)
+
+                self.assertFalse(form.is_valid())
+                self.assertIn(missing_field, form.errors)
+
+    def test_admin_form_skips_capacity_check_when_required_field_is_invalid(self):
+        form_data = self.activation_form_data()
+        form_data["check_out"] = "not-a-date"
+        form = self.activation_form(form_data)
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("check_out", form.errors)
+
+    def test_admin_cannot_activate_booking_beyond_capacity(self):
+        form_data = self.activation_form_data()
+
+        for property_type in (
+            Property.PropertyType.HOTEL,
+            Property.PropertyType.HOSTEL,
+            Property.PropertyType.APARTMENT,
+        ):
+            with self.subTest(property_type=property_type):
+                self.property.property_type = property_type
+                self.property.save(update_fields=["property_type"])
+                with transaction.atomic():
+                    form = self.activation_form(form_data)
+                    self.assertFalse(form.is_valid())
+                    self.assertIn("status", form.errors)
+
+        self.target_booking.refresh_from_db()
+        self.assertEqual(
+            self.target_booking.status,
+            Booking.Status.CANCELLED,
+        )
+        self.assertEqual(
+            Booking.objects.filter(status=Booking.Status.PENDING).count(),
+            1,
+        )
+
+    def test_admin_can_activate_booking_within_capacity(self):
+        self.unit.rooms_count = 2
+        self.unit.save(update_fields=["rooms_count"])
+        form = self.activation_form(self.activation_form_data())
+
+        self.assertTrue(form.is_valid(), form.errors)
 
 
 class OwnerBookingPaymentAPITests(APITestCase):

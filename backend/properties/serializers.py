@@ -1,6 +1,8 @@
 ﻿
 from rest_framework import serializers
 
+from bookings.capacity import maximum_active_booking_occupancy
+
 from .models import (
     Property,
     RentalUnit,
@@ -345,3 +347,28 @@ class RentalUnitWriteSerializer(serializers.ModelSerializer):
                 "Rooms count must be at least one."
             )
         return value
+
+    def validate(self, attrs):
+        if self.instance is None or "rooms_count" not in attrs:
+            return attrs
+
+        new_rooms_count = attrs["rooms_count"]
+        if new_rooms_count >= self.instance.rooms_count:
+            return attrs
+
+        property_type = self.instance.property.property_type
+        if property_type not in ("HOTEL", "HOSTEL"):
+            return attrs
+
+        occupied_capacity = maximum_active_booking_occupancy(
+            self.instance
+        )
+        if new_rooms_count < occupied_capacity:
+            raise serializers.ValidationError({
+                "rooms_count": (
+                    "Rooms count cannot be lower than the capacity occupied "
+                    "by active bookings."
+                )
+            })
+
+        return attrs
