@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
+import sys
 
 from dotenv import load_dotenv
 
@@ -20,6 +21,14 @@ from datetime import timedelta
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+# Refuse to run tests with the regular (Supabase) settings. manage.py selects
+# config.test_settings for the test command before Django imports settings.
+if len(sys.argv) > 1 and sys.argv[1] == "test":
+    if os.environ.get("DJANGO_SETTINGS_MODULE") != "config.test_settings":
+        raise RuntimeError(
+            "Django tests must use config.test_settings; run them with manage.py test."
+        )
 
 # Object Storage (Supabase S3 / Amazon S3)
 STORAGE_ENDPOINT_URL = os.getenv("STORAGE_ENDPOINT_URL")
@@ -115,9 +124,6 @@ DATABASES = {
         "PASSWORD": os.getenv("DB_PASSWORD"),
         "HOST": os.getenv("DB_HOST"),
         "PORT": os.getenv("DB_PORT"),
-        "TEST": {
-            "NAME": "test_postgres",
-        },
     }
 }
 
