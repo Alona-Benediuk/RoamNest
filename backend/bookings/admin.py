@@ -1,6 +1,14 @@
 ﻿
 from django.contrib import admin
+from django import forms
+from types import SimpleNamespace
 
+from properties.models import RentalUnit
+
+from .capacity import (
+    active_booking_capacity,
+    maximum_active_booking_occupancy,
+)
 from .models import Booking
 
 
@@ -19,6 +27,143 @@ class BookingStatusFilter(admin.SimpleListFilter):
 
 @admin.register(Booking)
 class BookingAdmin(admin.ModelAdmin):
+
+    class BookingAdminForm(forms.ModelForm):
+        class Meta:
+            model = Booking
+            fields = "__all__"
+
+        def clean(self):
+            cleaned_data = super().clean()
+            if not cleaned_data:
+                return cleaned_data
+
+            capacity_fields = ("check_in", "check_out", "guests")
+            if any(
+                field not in cleaned_data or cleaned_data[field] is None
+                for field in capacity_fields
+            ):
+                return cleaned_data
+
+            new_status = cleaned_data.get("status")
+            new_rental_unit = cleaned_data.get("rental_unit")
+            if new_status is None or new_rental_unit is None:
+                return cleaned_data
+
+            old_booking = None
+            if self.instance.pk:
+                old_booking = (
+                    Booking.objects
+                    .filter(pk=self.instance.pk)
+                    .values(
+                        "rental_unit_id",
+                        "status",
+                        "check_in",
+                        "check_out",
+                        "guests",
+                    )
+                    .first()
+                )
+                if old_booking is None:
+                    self.add_error(
+                        None,
+                        "This booking no longer exists. Reload the page.",
+                    )
+                    return cleaned_data
+
+            old_rental_unit_id = (
+                old_booking["rental_unit_id"] if old_booking else None
+            )
+            old_status = old_booking["status"] if old_booking else None
+            active_statuses = {
+                Booking.Status.PENDING,
+                Booking.Status.CONFIRMED,
+            }
+            old_is_active = old_status in active_statuses
+            new_is_active = new_status in active_statuses
+            occupancy_changed = (
+                old_booking is None
+                or old_rental_unit_id != new_rental_unit.pk
+                or old_booking["check_in"] != cleaned_data.get("check_in")
+                or old_booking["check_out"] != cleaned_data.get("check_out")
+                or old_booking["guests"] != cleaned_data.get("guests")
+            )
+
+            if not old_is_active and not new_is_active:
+                return cleaned_data
+            if (
+                old_is_active
+                and new_is_active
+                and old_status == new_status
+                and not occupancy_changed
+            ):
+                return cleaned_data
+
+            unit_ids = {new_rental_unit.pk}
+            if old_rental_unit_id is not None:
+                unit_ids.add(old_rental_unit_id)
+
+            # Keep the shared RentalUnit -> Booking lock order. Sorting also
+            # makes admin moves between rental units deterministic.
+            locked_units = {
+                rental_unit.pk: rental_unit
+                for rental_unit in (
+                    RentalUnit.objects
+                    .select_for_update()
+                    .filter(pk__in=sorted(unit_ids))
+                    .order_by("pk")
+                )
+            }
+            locked_unit = locked_units.get(new_rental_unit.pk)
+            if locked_unit is None:
+                self.add_error("rental_unit", "Rental unit no longer exists.")
+                return cleaned_data
+
+            current_booking = None
+            if self.instance.pk:
+                current_booking = (
+                    Booking.objects
+                    .select_for_update()
+                    .filter(pk=self.instance.pk)
+                    .first()
+                )
+                if (
+                    current_booking is None
+                    or current_booking.rental_unit_id != old_rental_unit_id
+                    or current_booking.status != old_booking["status"]
+                    or current_booking.check_in != old_booking["check_in"]
+                    or current_booking.check_out != old_booking["check_out"]
+                    or current_booking.guests != old_booking["guests"]
+                ):
+                    self.add_error(
+                        None,
+                        "This booking changed concurrently. Reload the page.",
+                    )
+                    return cleaned_data
+
+            if not new_is_active or (old_is_active and not occupancy_changed):
+                return cleaned_data
+
+            proposed_booking = SimpleNamespace(
+                check_in=cleaned_data["check_in"],
+                check_out=cleaned_data["check_out"],
+                guests=cleaned_data["guests"],
+            )
+            peak_occupancy = maximum_active_booking_occupancy(
+                locked_unit,
+                exclude_booking_id=self.instance.pk,
+                additional_booking=proposed_booking,
+            )
+            if peak_occupancy > active_booking_capacity(locked_unit):
+                self.add_error(
+                    "status",
+                    "This change would exceed the rental unit capacity "
+                    "for active bookings.",
+                )
+
+            return cleaned_data
+
+    form = BookingAdminForm
 
     list_display = (
         "id",

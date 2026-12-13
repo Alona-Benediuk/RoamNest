@@ -1,5 +1,6 @@
 ﻿
 from django.shortcuts import get_object_or_404
+from django.db import transaction
 
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -155,37 +156,65 @@ class RentalUnitDetailAPIView(APIView):
         return rental_unit, None
 
     def patch(self, request, pk):
-        rental_unit, error = self._get_owner_room(request, pk)
-
-        if error:
-            return error
-
-        serializer = RentalUnitWriteSerializer(
-            rental_unit,
-            data=request.data,
-            partial=True,
-        )
-
-        if not serializer.is_valid():
+        if not hasattr(request.user, "profile"):
             return Response(
-                serializer.errors,
-                status=status.HTTP_400_BAD_REQUEST,
+                {"detail": "User profile not found."},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
-        if (
-            serializer.validated_data.get("is_published") is True
-            and rental_unit.property.status != Property.Status.PUBLISHED
-        ):
+        if request.user.profile.role != "OWNER":
             return Response(
-                {
-                    "is_published": (
-                        "Cannot publish a room while its property is not published."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+                {"detail": "Only owners can manage rooms."},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
-        rental_unit = serializer.save()
+        with transaction.atomic():
+            try:
+                rental_unit = RentalUnit.objects.select_for_update().get(
+                    pk=pk
+                )
+            except RentalUnit.DoesNotExist:
+                return Response(
+                    {"detail": "Room not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if rental_unit.property.owner_id != request.user.id:
+                return Response(
+                    {
+                        "detail": (
+                            "You can only manage your own rooms."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            serializer = RentalUnitWriteSerializer(
+                rental_unit,
+                data=request.data,
+                partial=True,
+            )
+
+            if not serializer.is_valid():
+                return Response(
+                    serializer.errors,
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if (
+                serializer.validated_data.get("is_published") is True
+                and rental_unit.property.status != Property.Status.PUBLISHED
+            ):
+                return Response(
+                    {
+                        "is_published": (
+                            "Cannot publish a room while its property is not published."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            rental_unit = serializer.save()
 
         return Response(
             RentalUnitSerializer(rental_unit).data,
