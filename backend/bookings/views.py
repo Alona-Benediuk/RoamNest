@@ -437,7 +437,22 @@ class OwnerBookingUpdateAPIView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if new_status == Booking.Status.CONFIRMED:
-                process_booking_payment(booking)
+                payment_result = process_booking_payment(booking)
+
+                if payment_result.outcome == "PAID":
+                    response_data = BookingSerializer(booking).data
+                    response_status = status.HTTP_200_OK
+                else:
+                    response_data = {
+                        "detail": payment_result.message,
+                        "booking": BookingSerializer(booking).data,
+                        "payment_status": (
+                            payment_result.payment.status
+                            if payment_result.payment is not None
+                            else None
+                        ),
+                    }
+                    response_status = status.HTTP_409_CONFLICT
 
             elif new_status == Booking.Status.CANCELLED:
                 success, message = refund_booking_payment(booking)
@@ -452,16 +467,18 @@ class OwnerBookingUpdateAPIView(APIView):
                 booking.save(
                     update_fields=["status", "updated_at"]
                 )
+                response_data = BookingSerializer(booking).data
+                response_status = status.HTTP_200_OK
 
             else:
                 booking.status = new_status
                 booking.save(
                     update_fields=["status", "updated_at"]
                 )
-
-            response_data = BookingSerializer(booking).data
+                response_data = BookingSerializer(booking).data
+                response_status = status.HTTP_200_OK
 
         return Response(
             response_data,
-            status=status.HTTP_200_OK,
+            status=response_status,
         )

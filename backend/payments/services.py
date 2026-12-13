@@ -1,5 +1,6 @@
 ﻿
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -7,6 +8,13 @@ from django.utils import timezone
 
 from .models import Payment, PaymentMethod, Payout
 from bookings.models import Booking
+
+
+@dataclass(frozen=True)
+class BookingPaymentResult:
+    outcome: str
+    payment: Payment | None
+    message: str
 
 
 def create_payout_for_payment(payment):
@@ -57,16 +65,64 @@ def process_booking_payment(booking):
         .first()
     )
 
+    if booking.status == Booking.Status.CANCELLED:
+        return BookingPaymentResult(
+            outcome="TERMINAL",
+            payment=existing_payment,
+            message=(
+                "A cancelled booking cannot be confirmed or paid again. "
+                "Create a new booking to try again."
+            ),
+        )
+
     if existing_payment is not None:
         if existing_payment.status == Payment.Status.PAID:
-            return existing_payment
+            create_payout_for_payment(existing_payment)
+
+            if booking.status != Booking.Status.CONFIRMED:
+                booking.status = Booking.Status.CONFIRMED
+                booking.save(update_fields=["status", "updated_at"])
+
+            return BookingPaymentResult(
+                outcome="PAID",
+                payment=existing_payment,
+                message="Payment was already completed; booking is confirmed.",
+            )
 
         if existing_payment.status == Payment.Status.FAILED:
+            if booking.status != Booking.Status.CANCELLED:
+                booking.status = Booking.Status.CANCELLED
+                booking.save(update_fields=["status", "updated_at"])
+
+            return BookingPaymentResult(
+                outcome="FAILED",
+                payment=existing_payment,
+                message=(
+                    "Payment failed and the booking was cancelled. "
+                    "Create a new booking to try again."
+                ),
+            )
+
+        if existing_payment.status == Payment.Status.PENDING:
+            return BookingPaymentResult(
+                outcome="PENDING",
+                payment=existing_payment,
+                message="Payment is still pending; the booking was not confirmed.",
+            )
+
+        # A cancelled or refunded payment is terminal. Do not charge it again.
+        if booking.status != Booking.Status.CANCELLED:
             booking.status = Booking.Status.CANCELLED
             booking.save(update_fields=["status", "updated_at"])
-            return existing_payment
 
-        return existing_payment
+        return BookingPaymentResult(
+            outcome="TERMINAL",
+            payment=existing_payment,
+            message=(
+                "This payment can no longer be used. "
+                "Create a new booking to try again."
+            ),
+        )
 
     payment_method = (
         PaymentMethod.objects
@@ -103,6 +159,12 @@ def process_booking_payment(booking):
         booking.status = booking.Status.CONFIRMED
         booking.save(update_fields=["status", "updated_at"])
 
+        return BookingPaymentResult(
+            outcome="PAID",
+            payment=payment,
+            message="Payment completed and booking confirmed.",
+        )
+
     else:
         payment = Payment.objects.create(
             booking=booking,
@@ -114,7 +176,14 @@ def process_booking_payment(booking):
         booking.status = booking.Status.CANCELLED
         booking.save(update_fields=["status", "updated_at"])
 
-    return payment
+        return BookingPaymentResult(
+            outcome="FAILED",
+            payment=payment,
+            message=(
+                "Payment failed because there is no valid default card. "
+                "The booking was cancelled. Create a new booking to try again."
+            ),
+        )
 
 
 @transaction.atomic

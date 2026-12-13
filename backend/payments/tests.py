@@ -1,3 +1,212 @@
-from django.test import TestCase
+import uuid
+from datetime import timedelta
+from decimal import Decimal
 
-# Create your tests here.
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.utils import timezone
+
+from accounts.models import Profile
+from bookings.models import Booking
+from properties.models import Property, RentalUnit
+
+from .models import Payment, PaymentMethod, Payout
+from .services import process_booking_payment
+
+
+class ProcessBookingPaymentTests(TestCase):
+    def setUp(self):
+        self.guest = User.objects.create_user(
+            username="guest",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+
+        self.owner = User.objects.create_user(
+            username="owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Test stay",
+            description="Test property",
+            property_type=Property.PropertyType.APARTMENT,
+            address="1 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.rental_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Test apartment",
+            room_type="APARTMENT",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+        check_in = timezone.localdate() + timedelta(days=10)
+        self.booking = Booking.objects.create(
+            user=self.guest,
+            rental_unit=self.rental_unit,
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+            guests=1,
+            contact_name="Test Guest",
+            contact_phone="+380000000000",
+            contact_email="guest@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+
+    def add_default_card(self, *, expiry_year=None, expiry_month=None):
+        today = timezone.localdate()
+        return PaymentMethod.objects.create(
+            user=self.guest,
+            cardholder_name="TEST GUEST",
+            brand=PaymentMethod.Brand.VISA,
+            last4="4242",
+            expiry_month=expiry_month or today.month,
+            expiry_year=expiry_year or today.year + 1,
+            status=PaymentMethod.Status.VERIFIED,
+            is_default=True,
+        )
+
+    def add_payment(self, payment_status):
+        return Payment.objects.create(
+            booking=self.booking,
+            amount=self.booking.total_price,
+            status=payment_status,
+            transaction_id=(
+                uuid.uuid4()
+                if payment_status == Payment.Status.PAID
+                else None
+            ),
+        )
+
+    def test_valid_default_card_confirms_booking_once(self):
+        self.add_default_card()
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "PAID")
+        self.assertEqual(self.booking.status, Booking.Status.CONFIRMED)
+        self.assertEqual(result.payment.status, Payment.Status.PAID)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+        self.assertTrue(Payout.objects.filter(payment=result.payment).exists())
+
+    def test_missing_default_card_fails_and_cancels_booking(self):
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "FAILED")
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(result.payment.status, Payment.Status.FAILED)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+
+    def test_expired_default_card_fails_and_cancels_booking(self):
+        today = timezone.localdate()
+        self.add_default_card(
+            expiry_year=today.year - 1,
+            expiry_month=today.month,
+        )
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "FAILED")
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(result.payment.status, Payment.Status.FAILED)
+
+    def test_existing_pending_payment_does_not_confirm_or_create_another(self):
+        payment = self.add_payment(Payment.Status.PENDING)
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "PENDING")
+        self.assertEqual(result.payment.pk, payment.pk)
+        self.assertEqual(self.booking.status, Booking.Status.PENDING)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+
+    def test_existing_failed_payment_cancels_without_retry(self):
+        payment = self.add_payment(Payment.Status.FAILED)
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "FAILED")
+        self.assertEqual(result.payment.pk, payment.pk)
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+
+    def test_existing_paid_payment_confirms_without_duplicate(self):
+        payment = self.add_payment(Payment.Status.PAID)
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "PAID")
+        self.assertEqual(result.payment.pk, payment.pk)
+        self.assertEqual(self.booking.status, Booking.Status.CONFIRMED)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+        self.assertEqual(Payout.objects.filter(payment=payment).count(), 1)
+
+    def test_existing_paid_payment_reuses_existing_payout(self):
+        payment = self.add_payment(Payment.Status.PAID)
+        payout = Payout.objects.create(
+            payment=payment,
+            gross_amount=payment.amount,
+            commission_rate=Decimal("3.00"),
+            commission_amount=Decimal("6.00"),
+            taxes_amount=Decimal("0.00"),
+            net_amount=Decimal("194.00"),
+            status=Payout.Status.PAID,
+            paid_at=timezone.now(),
+        )
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "PAID")
+        self.assertEqual(result.payment.pk, payment.pk)
+        self.assertEqual(self.booking.status, Booking.Status.CONFIRMED)
+        self.assertEqual(Payout.objects.filter(payment=payment).count(), 1)
+        self.assertEqual(Payout.objects.get(payment=payment).pk, payout.pk)
+
+    def test_existing_cancelled_payment_cancels_booking_without_retry(self):
+        payment = self.add_payment(Payment.Status.CANCELLED)
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "TERMINAL")
+        self.assertEqual(result.payment.pk, payment.pk)
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+
+    def test_existing_refunded_payment_cancels_booking_without_retry(self):
+        payment = self.add_payment(Payment.Status.REFUNDED)
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "TERMINAL")
+        self.assertEqual(result.payment.pk, payment.pk)
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+
+    def test_cancelled_booking_is_not_paid_or_reconfirmed(self):
+        self.booking.status = Booking.Status.CANCELLED
+        self.booking.save(update_fields=["status", "updated_at"])
+        self.add_default_card()
+
+        result = process_booking_payment(self.booking)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(result.outcome, "TERMINAL")
+        self.assertIsNone(result.payment)
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertFalse(Payment.objects.filter(booking=self.booking).exists())
