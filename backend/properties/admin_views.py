@@ -1,3 +1,5 @@
+import logging
+
 from django.db import transaction
 
 from rest_framework import status, serializers
@@ -6,13 +8,29 @@ from rest_framework.views import APIView
 
 from accounts.admin_views import IsAdminUser
 
-from .models import Property, Category, PropertyCollection
+from .models import Property, Category, PropertyCollection, PropertyImage
+from .storage import delete_file
 from .serializers import (
     AmenitySerializer,
     RentalUnitSerializer,
     PropertyImageSerializer,
     CategorySerializer,
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+def _delete_unreferenced_property_images(image_keys):
+    for image_key in image_keys:
+        try:
+            if not PropertyImage.objects.filter(image_key=image_key).exists():
+                delete_file(image_key)
+        except Exception:
+            logger.exception(
+                "Failed to clean up property image from storage: %s",
+                image_key,
+            )
 
 
 class AdminPropertySerializer(serializers.ModelSerializer):
@@ -182,7 +200,18 @@ class AdminPropertyUpdateAPIView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        image_keys = list(
+            PropertyImage.objects.filter(property=property_obj)
+            .exclude(image_key="")
+            .values_list("image_key", flat=True)
+            .distinct()
+        )
         property_obj.delete()
+        transaction.on_commit(
+            lambda image_keys=image_keys: (
+                _delete_unreferenced_property_images(image_keys)
+            )
+        )
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
