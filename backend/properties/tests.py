@@ -27,6 +27,7 @@ from properties.models import (
     PropertyPolicy,
     RentalUnit,
 )
+from properties.geocoding import AddressNotFoundError, GeocodingServiceError
 from properties.storage import StorageError
 
 
@@ -388,6 +389,135 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(other_property.rental_units.exists())
+
+
+class PropertyGeocodingFallbackAPITests(APITestCase):
+    def setUp(self):
+        owner = User.objects.create_user(
+            username="geocoding_fallback_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.owner = owner
+        self.client.force_authenticate(owner)
+
+    def property_payload(self, **overrides):
+        payload = {
+            "title": "Geocoding fallback stay",
+            "description": "Geocoding fallback test",
+            "property_type": Property.PropertyType.HOTEL,
+            "address": "15 Test Street",
+            "city": "Kyiv",
+            "country": "Ukraine",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_create_saves_null_coordinates_when_address_is_not_found(self):
+        with patch(
+            "properties.geocoding.get_coordinates",
+            side_effect=AddressNotFoundError("Address not found"),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertIsNone(property_obj.latitude)
+        self.assertIsNone(property_obj.longitude)
+        self.assertIsNone(property_obj.distance_from_city_center)
+
+    def test_create_saves_null_coordinates_after_photon_timeout(self):
+        with patch(
+            "properties.geocoding.urlopen",
+            side_effect=TimeoutError("Photon timed out"),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertIsNone(property_obj.latitude)
+        self.assertIsNone(property_obj.longitude)
+
+    def test_manual_coordinates_are_saved_when_city_center_lookup_fails(self):
+        with patch(
+            "properties.views.property_views.get_city_center_coordinates",
+            side_effect=GeocodingServiceError("Photon unavailable"),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(
+                    latitude="50.45010000000000",
+                    longitude="30.52340000000000",
+                ),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertEqual(property_obj.latitude, Decimal("50.45010000000000"))
+        self.assertEqual(property_obj.longitude, Decimal("30.52340000000000"))
+        self.assertIsNone(property_obj.distance_from_city_center)
+
+    def test_address_change_clears_old_coordinates_when_geocoding_fails(self):
+        property_obj = Property.objects.create(
+            owner=self.owner,
+            title="Existing geocoding stay",
+            description="Existing address",
+            property_type=Property.PropertyType.HOTEL,
+            address="Old address",
+            city="Kyiv",
+            country="Ukraine",
+            latitude=Decimal("50.45010000000000"),
+            longitude=Decimal("30.52340000000000"),
+        )
+
+        with patch(
+            "properties.geocoding.get_coordinates",
+            side_effect=GeocodingServiceError("Photon unavailable"),
+        ):
+            response = self.client.patch(
+                reverse("property-detail", args=[property_obj.pk]),
+                {"address": "New address"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        property_obj.refresh_from_db()
+        self.assertEqual(property_obj.address, "New address")
+        self.assertIsNone(property_obj.latitude)
+        self.assertIsNone(property_obj.longitude)
+        self.assertIsNone(property_obj.distance_from_city_center)
+
+    def test_successful_geocoding_still_saves_coordinates(self):
+        with (
+            patch(
+                "properties.geocoding.get_coordinates",
+                return_value=(50.45, 30.52),
+            ),
+            patch(
+                "properties.views.property_views.get_city_center_coordinates",
+                return_value=(50.45, 30.52),
+            ),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertEqual(property_obj.latitude, Decimal("50.45"))
+        self.assertEqual(property_obj.longitude, Decimal("30.52"))
+        self.assertEqual(property_obj.distance_from_city_center, Decimal("0.00"))
 
 
 @skipUnless(
