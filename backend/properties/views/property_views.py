@@ -49,6 +49,8 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
     latitude = serializers.DecimalField(
         max_digits=18,
         decimal_places=14,
+        min_value=-90,
+        max_value=90,
         required=False,
         allow_null=True,
     )
@@ -56,6 +58,8 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
     longitude = serializers.DecimalField(
         max_digits=18,
         decimal_places=14,
+        min_value=-180,
+        max_value=180,
         required=False,
         allow_null=True,
     )
