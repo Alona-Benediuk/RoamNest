@@ -499,6 +499,60 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         return response
 
+    def search_by_guest_count(self, guests):
+        response = self.client.get(
+            reverse("property-list"),
+            {"guests": guests},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response
+
+    def test_hostel_guest_filter_uses_max_guests_not_bed_count(self):
+        self.property.property_type = Property.PropertyType.HOSTEL
+        self.property.save(update_fields=["property_type"])
+        self.unit.max_guests = 4
+        self.unit.rooms_count = 1
+        self.unit.save(update_fields=["max_guests", "rooms_count"])
+
+        response = self.search_by_guest_count(3)
+
+        self.assertEqual([row["id"] for row in response.data], [self.property.pk])
+
+        self.unit.max_guests = 2
+        self.unit.rooms_count = 4
+        self.unit.save(update_fields=["max_guests", "rooms_count"])
+
+        response = self.search_by_guest_count(3)
+
+        self.assertEqual(response.data, [])
+
+    def test_guest_filter_uses_max_guests_for_other_property_types(self):
+        for property_type in (
+            Property.PropertyType.HOTEL,
+            Property.PropertyType.APARTMENT,
+        ):
+            with self.subTest(property_type=property_type):
+                self.property.property_type = property_type
+                self.property.save(update_fields=["property_type"])
+                self.unit.max_guests = 2
+                self.unit.rooms_count = 4
+                self.unit.save(update_fields=["max_guests", "rooms_count"])
+
+                response = self.search_by_guest_count(3)
+
+                self.assertEqual(response.data, [])
+
+                self.unit.max_guests = 4
+                self.unit.rooms_count = 1
+                self.unit.save(update_fields=["max_guests", "rooms_count"])
+
+                response = self.search_by_guest_count(3)
+
+                self.assertEqual(
+                    [row["id"] for row in response.data],
+                    [self.property.pk],
+                )
+
     def test_hotel_search_uses_peak_and_includes_earlier_active_stay(self):
         self.add_booking(
             self.start - timedelta(days=1),
