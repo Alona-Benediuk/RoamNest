@@ -8,6 +8,7 @@ from unittest import skipUnless
 from django.contrib.auth.models import User
 from django.db import close_old_connections, connection, transaction
 from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -16,7 +17,12 @@ from rest_framework.test import APIClient, APITestCase
 from accounts.models import Profile
 from bookings.models import Booking
 from payments.models import PaymentMethod
-from properties.models import Property, RentalUnit
+from properties.models import (
+    CheckoutInstruction,
+    Property,
+    PropertyPolicy,
+    RentalUnit,
+)
 
 
 class RentalUnitCapacityUpdateAPITests(APITestCase):
@@ -543,3 +549,71 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
 
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["id"], self.property.pk)
+
+
+class PropertyListQueryCountTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="property_query_owner",
+            password="safe-password",
+        )
+        self.properties = [self.create_property("Query property 0")]
+
+    def create_property(self, title):
+        property_obj = Property.objects.create(
+            owner=self.owner,
+            title=title,
+            description="Property query-count test",
+            property_type=Property.PropertyType.HOTEL,
+            address="1 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        policy = PropertyPolicy.objects.create(property=property_obj)
+        CheckoutInstruction.objects.create(
+            policy=policy,
+            title="Leave the key",
+            description="Return the key at checkout.",
+        )
+        return property_obj
+
+    def capture_list_query_count(self):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("property-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response, len(queries)
+
+    def test_policy_prefetch_keeps_list_query_count_constant(self):
+        one_property_response, one_property_query_count = (
+            self.capture_list_query_count()
+        )
+
+        self.properties.extend(
+            self.create_property(f"Query property {index}")
+            for index in range(1, 5)
+        )
+        many_properties_response, many_properties_query_count = (
+            self.capture_list_query_count()
+        )
+
+        self.assertEqual(one_property_query_count, 7)
+        self.assertEqual(one_property_query_count, many_properties_query_count)
+        self.assertEqual(len(one_property_response.data), 1)
+        self.assertEqual(len(many_properties_response.data), 5)
+        self.assertEqual(
+            many_properties_response.data[0]["policy"]["checkout_instructions"][0]["title"],
+            "Leave the key",
+        )
+        self.assertEqual(
+            many_properties_response.data[0]["policy"]["checkout_instructions"][0]["description"],
+            "Return the key at checkout.",
+        )
+
+        detail_response = self.client.get(
+            reverse("property-detail", args=[self.properties[0].pk])
+        )
+        self.assertEqual(detail_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_response.data, many_properties_response.data[0])
+
+
