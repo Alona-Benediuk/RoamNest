@@ -88,6 +88,9 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
         return attrs
 
     def calculate_property_distance(self, latitude, longitude, city, country):
+        if latitude is None or longitude is None:
+            return None
+
         try:
             center_latitude, center_longitude = get_city_center_coordinates(
                 city,
@@ -101,13 +104,8 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
                 center_longitude,
             )
 
-        except AddressNotFoundError:
+        except (AddressNotFoundError, GeocodingServiceError):
             return None
-
-        except GeocodingServiceError as exc:
-            raise serializers.ValidationError({
-                "geocoding": str(exc)
-            })
 
     def create(self, validated_data):
         amenities = validated_data.pop("amenities", [])
@@ -119,25 +117,15 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
         if latitude is None or longitude is None:
             from ..geocoding import get_coordinates
 
-            from ..geocoding import (
-                AddressNotFoundError,
-                GeocodingServiceError,
-            )
-
             try:
                 latitude, longitude = get_coordinates(
                     address=validated_data["address"],
                     city=validated_data["city"],
                     country=validated_data["country"],
                 )
-            except AddressNotFoundError as exc:
-                raise serializers.ValidationError({
-                    "address": str(exc)
-                })
-            except GeocodingServiceError as exc:
-                raise serializers.ValidationError({
-                    "geocoding": str(exc)
-                })
+            except (AddressNotFoundError, GeocodingServiceError):
+                latitude = None
+                longitude = None
 
         distance = self.calculate_property_distance(
             latitude,
@@ -162,6 +150,23 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
         amenities = validated_data.pop("amenities", None)
         categories = validated_data.pop("categories", None)
 
+        new_property_type = validated_data.get("property_type")
+        if (
+            new_property_type
+            in (
+                Property.PropertyType.APARTMENT,
+                Property.PropertyType.HOUSE,
+            )
+            and new_property_type != instance.property_type
+            and instance.rental_units.exists()
+        ):
+            raise serializers.ValidationError({
+                "property_type": (
+                    "Cannot change property type to APARTMENT or HOUSE "
+                    "while rental units exist."
+                )
+            })
+
         latitude = validated_data.pop("latitude", None)
         longitude = validated_data.pop("longitude", None)
 
@@ -181,26 +186,19 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
             instance.longitude = longitude
 
         elif address_changed:
-            from ..geocoding import (
-                get_coordinates,
-                AddressNotFoundError,
-                GeocodingServiceError,
-            )
+            from ..geocoding import get_coordinates
 
+            # Clear coordinates for the old address before attempting geocoding.
+            instance.latitude = None
+            instance.longitude = None
             try:
                 instance.latitude, instance.longitude = get_coordinates(
                     address=validated_data.get("address", instance.address),
                     city=validated_data.get("city", instance.city),
                     country=validated_data.get("country", instance.country),
                 )
-            except AddressNotFoundError as exc:
-                raise serializers.ValidationError({
-                    "address": str(exc)
-                })
-            except GeocodingServiceError as exc:
-                raise serializers.ValidationError({
-                    "geocoding": str(exc)
-                })
+            except (AddressNotFoundError, GeocodingServiceError):
+                pass
 
         for field, value in validated_data.items():
             setattr(instance, field, value)

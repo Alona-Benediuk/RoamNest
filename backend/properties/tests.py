@@ -27,6 +27,7 @@ from properties.models import (
     PropertyPolicy,
     RentalUnit,
 )
+from properties.geocoding import AddressNotFoundError, GeocodingServiceError
 from properties.storage import StorageError
 
 
@@ -84,6 +85,7 @@ class RentalUnitCapacityUpdateAPITests(APITestCase):
             {"rooms_count": rooms_count},
             format="json",
         )
+
 
     def test_hotel_rejects_capacity_below_peak_and_preserves_state(self):
         first = self.add_booking(self.start, self.start + timedelta(days=3))
@@ -238,6 +240,284 @@ class RentalUnitCapacityUpdateAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.unit.refresh_from_db()
         self.assertEqual(self.unit.rooms_count, 1)
+
+
+class RentalUnitPropertyTypeRulesAPITests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="rental_unit_type_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.client.force_authenticate(self.owner)
+
+    def make_property(self, title, property_type):
+        return Property.objects.create(
+            owner=self.owner,
+            title=title,
+            description="Rental unit type rule test",
+            property_type=property_type,
+            address="13 Test Street",
+            city="Kyiv",
+        )
+
+    def make_rental_unit(self, property_obj):
+        return RentalUnit.objects.create(
+            property=property_obj,
+            title="Type rule room",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+        )
+
+    def room_payload(self):
+        return {
+            "title": "New type rule room",
+            "room_type": "ROOM",
+            "price_per_night": "100.00",
+            "max_guests": 2,
+        }
+
+    def test_rental_unit_creation_by_property_type(self):
+        for property_type, expected_status in (
+            (Property.PropertyType.HOTEL, status.HTTP_201_CREATED),
+            (Property.PropertyType.HOSTEL, status.HTTP_201_CREATED),
+            (Property.PropertyType.APARTMENT, status.HTTP_400_BAD_REQUEST),
+            (Property.PropertyType.HOUSE, status.HTTP_400_BAD_REQUEST),
+        ):
+            with self.subTest(property_type=property_type):
+                property_obj = self.make_property(
+                    f"{property_type} type rule stay",
+                    property_type,
+                )
+
+                response = self.client.post(
+                    reverse("property-room-list-create", args=[property_obj.pk]),
+                    self.room_payload(),
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, expected_status)
+                self.assertEqual(
+                    property_obj.rental_units.count(),
+                    1 if expected_status == status.HTTP_201_CREATED else 0,
+                )
+
+    def test_property_type_cannot_change_to_apartment_or_house_with_units(self):
+        property_obj = self.make_property(
+            "Existing rental unit stay",
+            Property.PropertyType.HOTEL,
+        )
+        self.make_rental_unit(property_obj)
+
+        for property_type in (
+            Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+        ):
+            with self.subTest(property_type=property_type):
+                response = self.client.patch(
+                    reverse("property-detail", args=[property_obj.pk]),
+                    {"property_type": property_type},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("property_type", response.data)
+                property_obj.refresh_from_db()
+                self.assertEqual(
+                    property_obj.property_type,
+                    Property.PropertyType.HOTEL,
+                )
+
+    def test_property_type_can_change_to_apartment_or_house_without_units(self):
+        apartment_property = self.make_property(
+            "Hotel changing to apartment",
+            Property.PropertyType.HOTEL,
+        )
+
+        apartment_response = self.client.patch(
+            reverse("property-detail", args=[apartment_property.pk]),
+            {"property_type": Property.PropertyType.APARTMENT},
+            format="json",
+        )
+
+        self.assertEqual(apartment_response.status_code, status.HTTP_200_OK)
+        apartment_property.refresh_from_db()
+        self.assertEqual(
+            apartment_property.property_type,
+            Property.PropertyType.APARTMENT,
+        )
+
+        house_property = self.make_property(
+            "Hotel changing to house",
+            Property.PropertyType.HOTEL,
+        )
+
+        house_response = self.client.patch(
+            reverse("property-detail", args=[house_property.pk]),
+            {"property_type": Property.PropertyType.HOUSE},
+            format="json",
+        )
+
+        self.assertEqual(house_response.status_code, status.HTTP_200_OK)
+        house_property.refresh_from_db()
+        self.assertEqual(
+            house_property.property_type,
+            Property.PropertyType.HOUSE,
+        )
+
+    def test_other_owner_cannot_create_rental_unit(self):
+        other_owner = User.objects.create_user(
+            username="other_rental_unit_type_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=other_owner, role=Profile.Role.OWNER)
+        other_property = Property.objects.create(
+            owner=other_owner,
+            title="Other owner's hotel",
+            description="Ownership rule test",
+            property_type=Property.PropertyType.HOTEL,
+            address="14 Test Street",
+            city="Kyiv",
+        )
+
+        response = self.client.post(
+            reverse("property-room-list-create", args=[other_property.pk]),
+            self.room_payload(),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(other_property.rental_units.exists())
+
+
+class PropertyGeocodingFallbackAPITests(APITestCase):
+    def setUp(self):
+        owner = User.objects.create_user(
+            username="geocoding_fallback_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.owner = owner
+        self.client.force_authenticate(owner)
+
+    def property_payload(self, **overrides):
+        payload = {
+            "title": "Geocoding fallback stay",
+            "description": "Geocoding fallback test",
+            "property_type": Property.PropertyType.HOTEL,
+            "address": "15 Test Street",
+            "city": "Kyiv",
+            "country": "Ukraine",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_create_saves_null_coordinates_when_address_is_not_found(self):
+        with patch(
+            "properties.geocoding.get_coordinates",
+            side_effect=AddressNotFoundError("Address not found"),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertIsNone(property_obj.latitude)
+        self.assertIsNone(property_obj.longitude)
+        self.assertIsNone(property_obj.distance_from_city_center)
+
+    def test_create_saves_null_coordinates_after_photon_timeout(self):
+        with patch(
+            "properties.geocoding.urlopen",
+            side_effect=TimeoutError("Photon timed out"),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertIsNone(property_obj.latitude)
+        self.assertIsNone(property_obj.longitude)
+
+    def test_manual_coordinates_are_saved_when_city_center_lookup_fails(self):
+        with patch(
+            "properties.views.property_views.get_city_center_coordinates",
+            side_effect=GeocodingServiceError("Photon unavailable"),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(
+                    latitude="50.45010000000000",
+                    longitude="30.52340000000000",
+                ),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertEqual(property_obj.latitude, Decimal("50.45010000000000"))
+        self.assertEqual(property_obj.longitude, Decimal("30.52340000000000"))
+        self.assertIsNone(property_obj.distance_from_city_center)
+
+    def test_address_change_clears_old_coordinates_when_geocoding_fails(self):
+        property_obj = Property.objects.create(
+            owner=self.owner,
+            title="Existing geocoding stay",
+            description="Existing address",
+            property_type=Property.PropertyType.HOTEL,
+            address="Old address",
+            city="Kyiv",
+            country="Ukraine",
+            latitude=Decimal("50.45010000000000"),
+            longitude=Decimal("30.52340000000000"),
+        )
+
+        with patch(
+            "properties.geocoding.get_coordinates",
+            side_effect=GeocodingServiceError("Photon unavailable"),
+        ):
+            response = self.client.patch(
+                reverse("property-detail", args=[property_obj.pk]),
+                {"address": "New address"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        property_obj.refresh_from_db()
+        self.assertEqual(property_obj.address, "New address")
+        self.assertIsNone(property_obj.latitude)
+        self.assertIsNone(property_obj.longitude)
+        self.assertIsNone(property_obj.distance_from_city_center)
+
+    def test_successful_geocoding_still_saves_coordinates(self):
+        with (
+            patch(
+                "properties.geocoding.get_coordinates",
+                return_value=(50.45, 30.52),
+            ),
+            patch(
+                "properties.views.property_views.get_city_center_coordinates",
+                return_value=(50.45, 30.52),
+            ),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                self.property_payload(),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        property_obj = Property.objects.get(title="Geocoding fallback stay")
+        self.assertEqual(property_obj.latitude, Decimal("50.45"))
+        self.assertEqual(property_obj.longitude, Decimal("30.52"))
+        self.assertEqual(property_obj.distance_from_city_center, Decimal("0.00"))
 
 
 @skipUnless(
