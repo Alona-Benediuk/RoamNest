@@ -1183,6 +1183,248 @@ class PropertyImageIntegrityTests(APITestCase):
         self.assertFalse(PropertyImage.objects.exists())
 
 
+class PropertyLifecycleAPITests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="property_lifecycle_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.other_owner = User.objects.create_user(
+            username="property_lifecycle_other_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(
+            user=self.other_owner,
+            role=Profile.Role.OWNER,
+        )
+        self.guest = User.objects.create_user(
+            username="property_lifecycle_guest",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Lifecycle property",
+            description="Lifecycle test",
+            property_type=Property.PropertyType.HOTEL,
+            address="14 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+
+    def test_owner_can_create_property_with_backend_geocoding(self):
+        self.client.force_authenticate(self.owner)
+
+        with patch(
+            "properties.geocoding.get_coordinates",
+            return_value=(50.45, 30.52),
+        ), patch(
+            "properties.views.property_views.get_city_center_coordinates",
+            return_value=(50.45, 30.52),
+        ):
+            response = self.client.post(
+                reverse("property-list"),
+                {
+                    "title": "Created through API",
+                    "description": "Creation contract test",
+                    "property_type": Property.PropertyType.HOTEL,
+                    "address": "17 Test Street",
+                    "city": "Kyiv",
+                    "country": "Ukraine",
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        created = Property.objects.get(title="Created through API")
+        self.assertEqual(created.owner_id, self.owner.pk)
+        self.assertEqual(created.status, Property.Status.NEW)
+        self.assertEqual(created.latitude, Decimal("50.45000000000000"))
+        self.assertEqual(created.longitude, Decimal("30.52000000000000"))
+
+    def test_patch_requires_latitude_and_longitude_together(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.patch(
+            reverse("property-detail", args=[self.property.pk]),
+            {"latitude": "50.45000000000000"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.property.refresh_from_db()
+        self.assertIsNone(self.property.latitude)
+        self.assertIsNone(self.property.longitude)
+
+    def test_other_owner_cannot_patch_or_deactivate_property(self):
+        self.client.force_authenticate(self.other_owner)
+        detail_url = reverse("property-detail", args=[self.property.pk])
+
+        patch_response = self.client.patch(
+            detail_url,
+            {"title": "Changed by another owner"},
+            format="json",
+        )
+        delete_response = self.client.delete(detail_url)
+
+        self.assertEqual(patch_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(delete_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.property.refresh_from_db()
+        self.assertEqual(self.property.title, "Lifecycle property")
+        self.assertEqual(self.property.status, Property.Status.PUBLISHED)
+
+    def test_owner_delete_deactivates_property_and_preserves_booking(self):
+        unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Lifecycle room",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+        )
+        booking = Booking.objects.create(
+            user=self.guest,
+            rental_unit=unit,
+            check_in=timezone.localdate() + timedelta(days=30),
+            check_out=timezone.localdate() + timedelta(days=32),
+            guests=1,
+            contact_name="Lifecycle Guest",
+            contact_phone="+380000000000",
+            contact_email="lifecycle@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+        )
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.delete(
+            reverse("property-detail", args=[self.property.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.property.refresh_from_db()
+        self.assertEqual(self.property.status, Property.Status.INACTIVE)
+        self.assertTrue(Booking.objects.filter(pk=booking.pk).exists())
+
+
+class RentalUnitOwnerAccessAPITests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="unit_access_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.other_owner = User.objects.create_user(
+            username="unit_access_other_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(
+            user=self.other_owner,
+            role=Profile.Role.OWNER,
+        )
+        self.property = Property.objects.create(
+            owner=self.other_owner,
+            title="Other owner's property",
+            description="Unit access test",
+            property_type=Property.PropertyType.HOTEL,
+            address="15 Test Street",
+            city="Kyiv",
+        )
+
+    def test_owner_can_create_unit_for_own_property(self):
+        self.property.owner = self.owner
+        self.property.save(update_fields=["owner"])
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.post(
+            reverse("property-room-list-create", args=[self.property.pk]),
+            {
+                "title": "Owner room",
+                "room_type": "ROOM",
+                "price_per_night": "100.00",
+                "max_guests": 2,
+                "bedrooms": 1,
+                "beds": 1,
+                "bathrooms": 1,
+                "rooms_count": 1,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            RentalUnit.objects.filter(
+                property=self.property,
+                title="Owner room",
+            ).exists()
+        )
+
+    def test_other_owner_cannot_create_rental_unit(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.post(
+            reverse("property-room-list-create", args=[self.property.pk]),
+            {
+                "title": "Unauthorized room",
+                "room_type": "ROOM",
+                "price_per_night": "100.00",
+                "max_guests": 2,
+                "bedrooms": 1,
+                "beds": 1,
+                "bathrooms": 1,
+                "rooms_count": 1,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(RentalUnit.objects.filter(property=self.property).exists())
+
+
+class PropertyImageDeleteAPITests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="image_delete_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Image delete property",
+            description="Image delete test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="16 Test Street",
+            city="Kyiv",
+        )
+        self.client.force_authenticate(self.owner)
+
+    def test_delete_removes_image_and_promotes_next_image(self):
+        image = PropertyImage.objects.create(
+            property=self.property,
+            image_url="https://example.com/first.jpg",
+            image_key="properties/first.jpg",
+            is_main=True,
+        )
+        next_image = PropertyImage.objects.create(
+            property=self.property,
+            image_url="https://example.com/next.jpg",
+            image_key="properties/next.jpg",
+        )
+
+        with patch("properties.views.image_views.delete_file") as delete_file:
+            response = self.client.delete(
+                reverse(
+                    "property-image-delete",
+                    args=[self.property.pk, image.pk],
+                )
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(PropertyImage.objects.filter(pk=image.pk).exists())
+        next_image.refresh_from_db()
+        self.assertTrue(next_image.is_main)
+        delete_file.assert_called_once_with("properties/first.jpg")
+
+
 class AdminPropertyDeleteStorageTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
