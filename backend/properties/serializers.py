@@ -1,4 +1,5 @@
 ﻿
+from django.db import transaction
 from rest_framework import serializers
 
 from bookings.capacity import maximum_active_booking_occupancy
@@ -85,6 +86,7 @@ class PropertyPolicySerializer(serializers.ModelSerializer):
 
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
         instructions_data = validated_data.pop(
             "checkout_instructions", []
@@ -100,6 +102,7 @@ class PropertyPolicySerializer(serializers.ModelSerializer):
 
         return policy
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         instructions_data = validated_data.pop(
             "checkout_instructions", None

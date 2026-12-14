@@ -4,6 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import skipUnless
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.db import close_old_connections, connection, transaction
@@ -603,6 +604,159 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
 
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["id"], self.property.pk)
+
+
+class PropertyPolicyUpdateAPITests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="policy_update_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Policy test stay",
+            description="Policy test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="8 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.policy = PropertyPolicy.objects.create(
+            property=self.property,
+            pets_allowed=False,
+        )
+        self.old_instruction = CheckoutInstruction.objects.create(
+            policy=self.policy,
+            title="Old instruction",
+            description="Keep this instruction until update succeeds.",
+            sort_order=1,
+        )
+        self.client.force_authenticate(self.owner)
+        self.url = reverse("property-policy", args=[self.property.pk])
+
+    def test_patch_replaces_instruction_list(self):
+        response = self.client.patch(
+            self.url,
+            {
+                "checkout_instructions": [
+                    {"title": "New instruction", "sort_order": 2},
+                    {"title": "Another instruction", "sort_order": 3},
+                ]
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            list(
+                self.policy.checkout_instructions.values_list(
+                    "title", flat=True
+                )
+            ),
+            ["New instruction", "Another instruction"],
+        )
+
+    def test_patch_without_instructions_preserves_existing_list(self):
+        response = self.client.patch(
+            self.url,
+            {"pets_allowed": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.policy.refresh_from_db()
+        self.assertTrue(self.policy.pets_allowed)
+        self.assertEqual(
+            list(
+                self.policy.checkout_instructions.values_list(
+                    "id", "title"
+                )
+            ),
+            [(self.old_instruction.pk, "Old instruction")],
+        )
+
+    def test_patch_with_empty_list_removes_existing_instructions(self):
+        response = self.client.patch(
+            self.url,
+            {"checkout_instructions": []},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(self.policy.checkout_instructions.exists())
+
+    def test_patch_rolls_back_policy_and_instructions_on_create_failure(self):
+        original_create = CheckoutInstruction.objects.create
+        create_calls = 0
+
+        def create_then_fail(**kwargs):
+            nonlocal create_calls
+            create_calls += 1
+            if create_calls == 2:
+                raise RuntimeError("Simulated instruction insert failure")
+            return original_create(**kwargs)
+
+        with patch(
+            "properties.serializers.CheckoutInstruction.objects.create",
+            side_effect=create_then_fail,
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.patch(
+                    self.url,
+                    {
+                        "pets_allowed": True,
+                        "checkout_instructions": [
+                            {"title": "First new instruction"},
+                            {"title": "Second new instruction"},
+                        ],
+                    },
+                    format="json",
+                )
+
+        self.policy.refresh_from_db()
+        self.assertFalse(self.policy.pets_allowed)
+        self.assertEqual(
+            list(
+                self.policy.checkout_instructions.values_list(
+                    "id", "title"
+                )
+            ),
+            [(self.old_instruction.pk, "Old instruction")],
+        )
+
+    def test_create_rolls_back_policy_on_instruction_failure(self):
+        self.policy.delete()
+        original_create = CheckoutInstruction.objects.create
+        create_calls = 0
+
+        def create_then_fail(**kwargs):
+            nonlocal create_calls
+            create_calls += 1
+            if create_calls == 2:
+                raise RuntimeError("Simulated instruction insert failure")
+            return original_create(**kwargs)
+
+        with patch(
+            "properties.serializers.CheckoutInstruction.objects.create",
+            side_effect=create_then_fail,
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.post(
+                    self.url,
+                    {
+                        "pets_allowed": True,
+                        "checkout_instructions": [
+                            {"title": "First new instruction"},
+                            {"title": "Second new instruction"},
+                        ],
+                    },
+                    format="json",
+                )
+
+        self.assertFalse(
+            PropertyPolicy.objects.filter(property=self.property).exists()
+        )
 
 
 class PropertyListQueryCountTests(APITestCase):
