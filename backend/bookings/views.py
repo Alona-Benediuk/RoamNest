@@ -229,6 +229,12 @@ class BookingCancelAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
+        if get_profile_role(request.user) != "USER":
+            return Response(
+                {"detail": "Only guests can cancel bookings."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         with transaction.atomic():
 
             booking = get_locked_booking(pk)
@@ -356,14 +362,6 @@ class OwnerBookingUpdateAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        new_status = request.data.get("status")
-
-        if not isinstance(new_status, str):
-            return Response(
-                {"detail": "Status is required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         with transaction.atomic():
 
             booking = get_locked_booking(pk)
@@ -386,6 +384,28 @@ class OwnerBookingUpdateAPIView(APIView):
                         )
                     },
                     status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Authorize access to the booking before validating its payload so
+            # malformed requests cannot mask the ownership response.
+            if not isinstance(request.data, dict):
+                return Response(
+                    {"detail": "Request body must be a JSON object."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if not set(request.data).issubset({"status"}):
+                return Response(
+                    {"detail": "Only the status field can be updated."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            new_status = request.data.get("status")
+
+            if not isinstance(new_status, str):
+                return Response(
+                    {"detail": "Status is required."},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
             # Перевіряємо дозволені переходи

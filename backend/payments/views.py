@@ -1,7 +1,8 @@
 ﻿
 from decimal import Decimal
 
-from django.db import transaction
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
@@ -18,6 +19,7 @@ from .serializers import (
     PaymentSerializer,
     PayoutSerializer,
     PaymentMethodSerializer,
+    is_default_payment_method_conflict,
 )
 
 
@@ -178,6 +180,10 @@ class PaymentMethodSetDefaultAPIView(APIView):
             )
 
         with transaction.atomic():
+            get_user_model().objects.select_for_update().get(
+                pk=request.user.pk
+            )
+
             payment_method = (
                 PaymentMethod.objects
                 .select_for_update()
@@ -197,13 +203,27 @@ class PaymentMethodSetDefaultAPIView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            PaymentMethod.objects.filter(
-                user=request.user,
-                is_default=True,
-            ).update(is_default=False)
+            try:
+                with transaction.atomic():
+                    PaymentMethod.objects.filter(
+                        user=request.user,
+                        is_default=True,
+                    ).update(is_default=False)
 
-            payment_method.is_default = True
-            payment_method.save(update_fields=["is_default"])
+                    payment_method.is_default = True
+                    payment_method.save(update_fields=["is_default"])
+            except IntegrityError as error:
+                if is_default_payment_method_conflict(error):
+                    return Response(
+                        {
+                            "detail": (
+                                "A default payment method already exists. "
+                                "Retry the request."
+                            )
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                raise
 
         return Response(PaymentMethodSerializer(payment_method).data)
 
@@ -239,7 +259,7 @@ class PaymentMethodDeleteAPIView(APIView):
                     next_card = PaymentMethod.objects.select_for_update().filter(
                         user=request.user,
                         status=PaymentMethod.Status.VERIFIED,
-                    ).order_by("-created_at").first()
+                    ).order_by("-created_at", "-pk").first()
 
                     if next_card:
                         next_card.is_default = True

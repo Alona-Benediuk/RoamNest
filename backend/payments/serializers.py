@@ -1,11 +1,30 @@
 ﻿
 from datetime import date
 
-from django.db import transaction
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
 
 from rest_framework import serializers
 
 from .models import Payment, Payout, PaymentMethod
+
+
+DEFAULT_PAYMENT_METHOD_CONSTRAINT = (
+    "unique_default_payment_method_per_user"
+)
+
+
+def is_default_payment_method_conflict(error):
+    database_error = error.__cause__
+    constraint_name = getattr(
+        getattr(database_error, "diag", None),
+        "constraint_name",
+        None,
+    )
+    if constraint_name == DEFAULT_PAYMENT_METHOD_CONSTRAINT:
+        return True
+
+    return DEFAULT_PAYMENT_METHOD_CONSTRAINT in str(error)
 
 
 class PaymentSerializer(serializers.ModelSerializer):
@@ -155,6 +174,8 @@ class PaymentMethodSerializer(serializers.ModelSerializer):
         user = validated_data["user"]
 
         with transaction.atomic():
+            get_user_model().objects.select_for_update().get(pk=user.pk)
+
             has_default = PaymentMethod.objects.filter(
                 user=user,
                 is_default=True,
@@ -162,4 +183,15 @@ class PaymentMethodSerializer(serializers.ModelSerializer):
 
             validated_data["is_default"] = not has_default
 
-            return PaymentMethod.objects.create(**validated_data)
+            try:
+                with transaction.atomic():
+                    return PaymentMethod.objects.create(**validated_data)
+            except IntegrityError as error:
+                if is_default_payment_method_conflict(error):
+                    raise serializers.ValidationError({
+                        "detail": (
+                            "A default payment method already exists. "
+                            "Retry the request."
+                        )
+                    }) from error
+                raise
