@@ -27,6 +27,7 @@ from properties.models import (
     PropertyPolicy,
     RentalUnit,
 )
+from properties.storage import StorageError
 
 
 class RentalUnitCapacityUpdateAPITests(APITestCase):
@@ -900,6 +901,180 @@ class PropertyImageIntegrityTests(APITestCase):
             str(response.data["rental_unit"]),
         )
         self.assertFalse(PropertyImage.objects.exists())
+
+
+class AdminPropertyDeleteStorageTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="storage_delete_admin",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
+        self.owner = User.objects.create_user(
+            username="storage_delete_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.guest = User.objects.create_user(
+            username="storage_delete_guest",
+            password="safe-password",
+        )
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Storage cleanup stay",
+            description="Storage cleanup test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="10 Test Street",
+            city="Kyiv",
+        )
+        self.unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Storage cleanup room",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+        )
+        self.client.force_authenticate(self.admin)
+        self.url = reverse("admin-property-update", args=[self.property.pk])
+
+    def add_image(self, property_obj=None, image_key="properties/test.jpg"):
+        property_obj = property_obj or self.property
+        return PropertyImage.objects.create(
+            property=property_obj,
+            image_url="https://example.com/test.jpg",
+            image_key=image_key,
+        )
+
+    def test_successful_delete_cleans_storage_after_commit(self):
+        self.add_image(image_key="properties/delete-me.jpg")
+
+        with patch("properties.admin_views.delete_file") as delete_file:
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                response = self.client.delete(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(len(callbacks), 1)
+        delete_file.assert_called_once_with("properties/delete-me.jpg")
+        self.assertFalse(Property.objects.filter(pk=self.property.pk).exists())
+
+    def test_empty_image_key_is_skipped(self):
+        self.add_image(image_key="")
+
+        with patch("properties.admin_views.delete_file") as delete_file:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.delete(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        delete_file.assert_not_called()
+
+    def test_shared_image_key_is_not_deleted(self):
+        shared_key = "properties/shared.jpg"
+        self.add_image(image_key=shared_key)
+        other_property = Property.objects.create(
+            owner=self.owner,
+            title="Other storage stay",
+            description="Other storage test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="11 Test Street",
+            city="Kyiv",
+        )
+        self.add_image(property_obj=other_property, image_key=shared_key)
+
+        with patch("properties.admin_views.delete_file") as delete_file:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.delete(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        delete_file.assert_not_called()
+
+    def test_storage_error_is_logged_without_changing_delete_response(self):
+        self.add_image(image_key="properties/storage-error.jpg")
+
+        with patch(
+            "properties.admin_views.delete_file",
+            side_effect=StorageError("Storage unavailable"),
+        ):
+            with self.assertLogs(
+                "properties.admin_views",
+                level="ERROR",
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.client.delete(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Property.objects.filter(pk=self.property.pk).exists())
+
+    def test_property_with_bookings_does_not_start_storage_cleanup(self):
+        self.add_image(image_key="properties/has-booking.jpg")
+        Booking.objects.create(
+            user=self.guest,
+            rental_unit=self.unit,
+            check_in=timezone.localdate() + timedelta(days=30),
+            check_out=timezone.localdate() + timedelta(days=32),
+            guests=1,
+            contact_name="Storage Guest",
+            contact_phone="+380000000000",
+            contact_email="storage-guest@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+        )
+
+        with patch("properties.admin_views.delete_file") as delete_file:
+            response = self.client.delete(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        delete_file.assert_not_called()
+        self.assertTrue(Property.objects.filter(pk=self.property.pk).exists())
+
+
+class AdminPropertyDeleteRollbackTests(TransactionTestCase):
+    def setUp(self):
+        admin = User.objects.create_user(
+            username="storage_rollback_admin",
+            password="safe-password",
+        )
+        Profile.objects.create(user=admin, role=Profile.Role.ADMIN)
+        owner = User.objects.create_user(
+            username="storage_rollback_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.property = Property.objects.create(
+            owner=owner,
+            title="Storage rollback stay",
+            description="Storage rollback test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="12 Test Street",
+            city="Kyiv",
+        )
+        self.image = PropertyImage.objects.create(
+            property=self.property,
+            image_url="https://example.com/rollback.jpg",
+            image_key="properties/rollback.jpg",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(admin)
+        self.url = reverse("admin-property-update", args=[self.property.pk])
+
+    def test_rollback_does_not_clean_storage(self):
+        with patch("properties.admin_views.delete_file") as delete_file:
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    response = self.client.delete(self.url)
+                    self.assertEqual(
+                        response.status_code,
+                        status.HTTP_204_NO_CONTENT,
+                    )
+                    self.assertFalse(
+                        Property.objects.filter(pk=self.property.pk).exists()
+                    )
+                    raise RuntimeError("Simulated outer transaction rollback")
+
+        delete_file.assert_not_called()
+        self.assertTrue(Property.objects.filter(pk=self.property.pk).exists())
+        self.assertTrue(
+            PropertyImage.objects.filter(pk=self.image.pk).exists()
+        )
 
 
 class PropertyListQueryCountTests(APITestCase):
