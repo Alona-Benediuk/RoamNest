@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from .models import Payment, PaymentMethod, Payout
 from bookings.models import Booking
+from properties.models import RentalUnit
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,15 @@ class BookingPaymentResult:
 
 def create_payout_for_payment(payment):
     """Створює виплату власнику після успішної оплати."""
+
+    payout = (
+        Payout.objects
+        .select_for_update()
+        .filter(payment=payment)
+        .first()
+    )
+    if payout is not None:
+        return payout
 
     commission_rate = Decimal("3.00")
     gross_amount = payment.amount
@@ -46,6 +56,41 @@ def create_payout_for_payment(payment):
     return payout
 
 
+def lock_booking_for_payment(booking):
+    """Lock the rental unit and booking in the shared capacity order."""
+
+    booking_reference = (
+        Booking.objects
+        .filter(pk=booking.pk)
+        .values("rental_unit_id")
+        .first()
+    )
+    if booking_reference is None:
+        raise Booking.DoesNotExist
+
+    rental_unit = (
+        RentalUnit.objects
+        .select_for_update()
+        .filter(pk=booking_reference["rental_unit_id"])
+        .first()
+    )
+    if rental_unit is None:
+        raise Booking.DoesNotExist
+
+    locked_booking = (
+        Booking.objects
+        .select_for_update()
+        .filter(pk=booking.pk)
+        .first()
+    )
+    if locked_booking is None:
+        raise Booking.DoesNotExist
+
+    # Keep the caller's instance current; API views serialize this object.
+    booking.refresh_from_db()
+    return booking
+
+
 @transaction.atomic
 def process_booking_payment(booking):
     """
@@ -54,6 +99,7 @@ def process_booking_payment(booking):
     Викликається після того, як власник підтверджує бронювання.
     """
 
+    booking = lock_booking_for_payment(booking)
     today = timezone.localdate()
 
     # Перевіряємо, чи вже є платіж для бронювання.
@@ -192,6 +238,7 @@ def refund_booking_payment(booking):
     Повертає кошти за бронювання до дати заїзду.
     """
 
+    booking = lock_booking_for_payment(booking)
     today = timezone.localdate()
 
     if today >= booking.check_in:

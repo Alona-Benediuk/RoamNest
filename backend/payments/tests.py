@@ -1,12 +1,17 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from threading import Barrier
+from unittest import skipUnless
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.db import close_old_connections, connection
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework import status
+from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import Profile
 from bookings.models import Booking
@@ -88,6 +93,31 @@ class PaymentMethodDeleteAPITests(APITestCase):
             reverse("payment-method-delete", args=[payment_method.pk])
         )
 
+    def test_first_created_card_becomes_default(self):
+        today = timezone.localdate()
+        response = self.client.post(
+            reverse("payment-method-list-create"),
+            {
+                "cardholder_name": "TEST GUEST",
+                "card_number": "4111111111111111",
+                "cvv": "123",
+                "expiry_month": today.month,
+                "expiry_year": today.year + 1,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        card = PaymentMethod.objects.get(user=self.guest)
+        self.assertTrue(card.is_default)
+        self.assertEqual(
+            PaymentMethod.objects.filter(
+                user=self.guest,
+                is_default=True,
+            ).count(),
+            1,
+        )
+
     def payment_snapshot(self, payment_ids):
         return list(
             Payment.objects.filter(pk__in=payment_ids)
@@ -167,6 +197,60 @@ class PaymentMethodDeleteAPITests(APITestCase):
             1,
         )
 
+    def test_deleting_default_card_uses_pk_when_created_at_is_equal(self):
+        default_card = self.add_card(is_default=True)
+        older_remaining_card = self.add_card()
+        newest_card = self.add_card()
+        tied_created_at = timezone.now()
+        PaymentMethod.objects.filter(
+            pk__in=[older_remaining_card.pk, newest_card.pk]
+        ).update(created_at=tied_created_at)
+
+        response = self.delete_card(default_card)
+
+        self.assertEqual(response.status_code, 204)
+        older_remaining_card.refresh_from_db()
+        newest_card.refresh_from_db()
+        self.assertFalse(older_remaining_card.is_default)
+        self.assertTrue(newest_card.is_default)
+        self.assertEqual(
+            PaymentMethod.objects.filter(
+                user=self.guest,
+                is_default=True,
+            ).count(),
+            1,
+        )
+
+    def test_deleting_non_default_card_preserves_current_default(self):
+        default_card = self.add_card(is_default=True)
+        other_card = self.add_card()
+
+        response = self.delete_card(other_card)
+
+        self.assertEqual(response.status_code, 204)
+        default_card.refresh_from_db()
+        self.assertTrue(default_card.is_default)
+        self.assertFalse(PaymentMethod.objects.filter(pk=other_card.pk).exists())
+
+    def test_default_is_not_assigned_to_unverified_card(self):
+        default_card = self.add_card(is_default=True)
+        unverified_card = self.add_card()
+        PaymentMethod.objects.filter(pk=unverified_card.pk).update(
+            status=PaymentMethod.Status.NOT_VERIFIED
+        )
+
+        response = self.delete_card(default_card)
+
+        self.assertEqual(response.status_code, 204)
+        unverified_card.refresh_from_db()
+        self.assertFalse(unverified_card.is_default)
+        self.assertFalse(
+            PaymentMethod.objects.filter(
+                user=self.guest,
+                is_default=True,
+            ).exists()
+        )
+
     def test_cannot_delete_another_users_card(self):
         other_user = User.objects.create_user(username="another_card_owner")
         Profile.objects.create(user=other_user, role=Profile.Role.USER)
@@ -185,6 +269,146 @@ class PaymentMethodDeleteAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertTrue(PaymentMethod.objects.filter(pk=card.pk).exists())
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "User-row locking requires PostgreSQL.",
+)
+class ConcurrentPaymentMethodDefaultTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.guest = User.objects.create_user(username="parallel_guest")
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.other_guest = User.objects.create_user(
+            username="parallel_other_guest"
+        )
+        Profile.objects.create(
+            user=self.other_guest,
+            role=Profile.Role.USER,
+        )
+
+    def card_request_data(self):
+        today = timezone.localdate()
+        return {
+            "cardholder_name": "TEST GUEST",
+            "card_number": "4111111111111111",
+            "cvv": "123",
+            "expiry_month": today.month,
+            "expiry_year": today.year + 1,
+        }
+
+    def post_concurrently(self, requests):
+        barrier = Barrier(len(requests))
+
+        def send(user, url, data):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(user=user)
+                barrier.wait(timeout=10)
+                response = client.post(url, data, format="json")
+                return response.status_code, response.data
+            except Exception as error:
+                return error
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=len(requests)) as executor:
+            futures = [
+                executor.submit(send, user, url, data)
+                for user, url, data in requests
+            ]
+            return [future.result(timeout=20) for future in futures]
+
+    def assert_successful_responses(self, results, expected_status):
+        for result in results:
+            self.assertNotIsInstance(result, Exception)
+            self.assertEqual(result[0], expected_status, result)
+
+    def add_card(self, user, *, is_default=False):
+        today = timezone.localdate()
+        return PaymentMethod.objects.create(
+            user=user,
+            cardholder_name="TEST GUEST",
+            brand=PaymentMethod.Brand.VISA,
+            last4="4242",
+            expiry_month=today.month,
+            expiry_year=today.year + 1,
+            status=PaymentMethod.Status.VERIFIED,
+            is_default=is_default,
+        )
+
+    def test_concurrent_first_card_creation_keeps_one_default(self):
+        url = reverse("payment-method-list-create")
+        requests = [
+            (self.guest, url, self.card_request_data()),
+            (self.guest, url, self.card_request_data()),
+        ]
+
+        results = self.post_concurrently(requests)
+
+        self.assert_successful_responses(results, 201)
+        self.assertEqual(
+            PaymentMethod.objects.filter(user=self.guest).count(),
+            2,
+        )
+        self.assertEqual(
+            PaymentMethod.objects.filter(
+                user=self.guest,
+                is_default=True,
+            ).count(),
+            1,
+        )
+
+    def test_concurrent_set_default_keeps_one_default(self):
+        first_card = self.add_card(self.guest, is_default=True)
+        second_card = self.add_card(self.guest)
+        requests = [
+            (
+                self.guest,
+                reverse("payment-method-set-default", args=[first_card.pk]),
+                {},
+            ),
+            (
+                self.guest,
+                reverse("payment-method-set-default", args=[second_card.pk]),
+                {},
+            ),
+        ]
+
+        results = self.post_concurrently(requests)
+
+        self.assert_successful_responses(results, 200)
+        defaults = PaymentMethod.objects.filter(
+            user=self.guest,
+            is_default=True,
+        )
+        self.assertEqual(defaults.count(), 1)
+        self.assertIn(
+            defaults.get().pk,
+            {first_card.pk, second_card.pk},
+        )
+
+    def test_concurrent_creates_for_different_users_are_independent(self):
+        url = reverse("payment-method-list-create")
+        requests = [
+            (self.guest, url, self.card_request_data()),
+            (self.other_guest, url, self.card_request_data()),
+        ]
+
+        results = self.post_concurrently(requests)
+
+        self.assert_successful_responses(results, 201)
+        for user in (self.guest, self.other_guest):
+            self.assertEqual(
+                PaymentMethod.objects.filter(
+                    user=user,
+                    is_default=True,
+                ).count(),
+                1,
+            )
 
 
 class ProcessBookingPaymentTests(TestCase):
@@ -383,3 +607,194 @@ class ProcessBookingPaymentTests(TestCase):
         self.assertIsNone(result.payment)
         self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
         self.assertFalse(Payment.objects.filter(booking=self.booking).exists())
+
+
+class BookingFinanceAccessAPITests(APITestCase):
+    def setUp(self):
+        self.guest = User.objects.create_user(username="finance_guest")
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.other_guest = User.objects.create_user(
+            username="finance_other_guest"
+        )
+        Profile.objects.create(
+            user=self.other_guest,
+            role=Profile.Role.USER,
+        )
+        self.owner = User.objects.create_user(username="finance_owner")
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.other_owner = User.objects.create_user(
+            username="finance_other_owner"
+        )
+        Profile.objects.create(
+            user=self.other_owner,
+            role=Profile.Role.OWNER,
+        )
+
+        self.property = self.create_property(self.owner, "Owner property")
+        self.other_property = self.create_property(
+            self.other_owner,
+            "Other owner property",
+        )
+        self.unit = self.create_unit(self.property, "Owner unit")
+        self.other_unit = self.create_unit(
+            self.other_property,
+            "Other owner unit",
+        )
+        self.booking = self.create_booking(self.guest, self.unit, "100.00")
+        self.other_booking = self.create_booking(
+            self.other_guest,
+            self.other_unit,
+            "900.00",
+        )
+        self.payment, self.payout = self.create_payment_and_payout(
+            self.booking
+        )
+        self.other_payment, self.other_payout = (
+            self.create_payment_and_payout(self.other_booking)
+        )
+
+    def create_property(self, owner, title):
+        return Property.objects.create(
+            owner=owner,
+            title=title,
+            description="Finance access test property",
+            property_type=Property.PropertyType.APARTMENT,
+            address="20 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+
+    def create_unit(self, property_obj, title):
+        return RentalUnit.objects.create(
+            property=property_obj,
+            title=title,
+            room_type="APARTMENT",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+
+    def create_booking(self, guest, unit, total_price):
+        check_in = timezone.localdate() + timedelta(days=25)
+        return Booking.objects.create(
+            user=guest,
+            rental_unit=unit,
+            check_in=check_in,
+            check_out=check_in + timedelta(days=1),
+            guests=1,
+            contact_name="Finance Test Guest",
+            contact_phone="+380000000000",
+            contact_email=f"{guest.username}@example.com",
+            price_per_night=Decimal(total_price),
+            total_price=Decimal(total_price),
+            status=Booking.Status.CONFIRMED,
+        )
+
+    def create_payment_and_payout(self, booking):
+        payment = Payment.objects.create(
+            booking=booking,
+            amount=booking.total_price,
+            status=Payment.Status.PAID,
+            transaction_id=uuid.uuid4(),
+            paid_at=timezone.now(),
+        )
+        commission = (booking.total_price * Decimal("0.03")).quantize(
+            Decimal("0.01")
+        )
+        payout = Payout.objects.create(
+            payment=payment,
+            gross_amount=booking.total_price,
+            commission_rate=Decimal("3.00"),
+            commission_amount=commission,
+            taxes_amount=Decimal("0.00"),
+            net_amount=booking.total_price - commission,
+            status=Payout.Status.PAID,
+            paid_at=timezone.now(),
+        )
+        return payment, payout
+
+    def test_guest_can_view_own_payment_but_not_another_guests_payment(self):
+        self.client.force_authenticate(self.guest)
+
+        own_response = self.client.get(
+            reverse("payment-detail", args=[self.payment.pk])
+        )
+        foreign_response = self.client.get(
+            reverse("payment-detail", args=[self.other_payment.pk])
+        )
+
+        self.assertEqual(own_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(own_response.data["id"], self.payment.pk)
+        self.assertEqual(
+            foreign_response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertNotIn(
+            str(self.other_payment.amount),
+            str(foreign_response.data),
+        )
+
+    def test_owner_finance_summary_contains_only_own_properties(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get(reverse("owner-finance-summary"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["total_revenue"],
+            self.payout.gross_amount,
+        )
+        self.assertEqual(
+            [item["property_title"] for item in response.data["properties"]],
+            [self.property.title],
+        )
+        self.assertNotIn(self.other_property.title, str(response.data))
+
+    def test_owner_payout_history_excludes_other_owners_payouts(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get(reverse("owner-payout-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["id"], self.payout.pk)
+        self.assertEqual(response.data[0]["payment"], self.payment.pk)
+        self.assertEqual(response.data[0]["booking_id"], self.booking.pk)
+        self.assertNotIn(
+            self.other_booking.pk,
+            [item["booking_id"] for item in response.data],
+        )
+        self.assertNotIn(self.other_property.title, str(response.data))
+
+    def test_financial_endpoints_require_authentication_and_owner_role(self):
+        endpoints = (
+            reverse("payment-detail", args=[self.payment.pk]),
+            reverse("owner-finance-summary"),
+            reverse("owner-payout-list"),
+        )
+
+        for endpoint in endpoints:
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(endpoint)
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_401_UNAUTHORIZED,
+                )
+
+        self.client.force_authenticate(self.guest)
+        for endpoint in endpoints[1:]:
+            with self.subTest(endpoint=endpoint, role="USER"):
+                response = self.client.get(endpoint)
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_403_FORBIDDEN,
+                )
+
+    def test_owner_cannot_read_guest_payment_details(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get(
+            reverse("payment-detail", args=[self.payment.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)

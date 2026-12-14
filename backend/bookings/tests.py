@@ -12,12 +12,12 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import Profile
 from properties.models import Property, RentalUnit
 
-from payments.models import Payment, PaymentMethod
+from payments.models import Payment, PaymentMethod, Payout
 
 from .models import Booking
 from .serializers import BookingSerializer
@@ -447,8 +447,14 @@ class BookingAdminCapacityTests(TestCase):
             total_price=Decimal("200.00"),
             status=Booking.Status.CANCELLED,
         )
+        self.admin_user = User.objects.create_user(
+            username="booking_admin",
+            password="admin-password",
+            is_staff=True,
+            is_superuser=True,
+        )
 
-    def activation_form_data(self):
+    def booking_form_data(self):
         return {
             "user": self.target_booking.user_id,
             "rental_unit": self.unit.pk,
@@ -464,32 +470,61 @@ class BookingAdminCapacityTests(TestCase):
             "status": Booking.Status.PENDING,
         }
 
-    def activation_form(self, data):
+    def existing_booking_form(self, data):
         return BookingAdmin.BookingAdminForm(
             data=data,
             instance=self.target_booking,
         )
 
+    def post_admin_change(self, booking, data):
+        self.client.force_login(self.admin_user)
+        return self.client.post(
+            reverse("admin:bookings_booking_change", args=[booking.pk]),
+            {**data, "_save": "Save"},
+        )
+
+    def create_paid_payment_and_payout(self, booking):
+        payment = Payment.objects.create(
+            booking=booking,
+            amount=booking.total_price,
+            status=Payment.Status.PAID,
+            transaction_id=uuid.uuid4(),
+            paid_at=timezone.now(),
+        )
+        payout = Payout.objects.create(
+            payment=payment,
+            gross_amount=payment.amount,
+            commission_rate=Decimal("3.00"),
+            commission_amount=Decimal("6.00"),
+            taxes_amount=Decimal("0.00"),
+            net_amount=Decimal("194.00"),
+            status=Payout.Status.PAID,
+            paid_at=timezone.now(),
+        )
+        return payment, payout
+
     def test_admin_form_skips_capacity_check_when_required_field_is_missing(self):
         for missing_field in ("check_in", "check_out", "guests"):
             with self.subTest(missing_field=missing_field):
-                form_data = self.activation_form_data()
+                form_data = self.booking_form_data()
+                form_data["status"] = self.target_booking.status
                 form_data.pop(missing_field)
-                form = self.activation_form(form_data)
+                form = self.existing_booking_form(form_data)
 
                 self.assertFalse(form.is_valid())
                 self.assertIn(missing_field, form.errors)
 
     def test_admin_form_skips_capacity_check_when_required_field_is_invalid(self):
-        form_data = self.activation_form_data()
+        form_data = self.booking_form_data()
+        form_data["status"] = self.target_booking.status
         form_data["check_out"] = "not-a-date"
-        form = self.activation_form(form_data)
+        form = self.existing_booking_form(form_data)
 
         self.assertFalse(form.is_valid())
         self.assertIn("check_out", form.errors)
 
-    def test_admin_cannot_activate_booking_beyond_capacity(self):
-        form_data = self.activation_form_data()
+    def test_admin_rejects_new_pending_booking_beyond_capacity(self):
+        form_data = self.booking_form_data()
 
         for property_type in (
             Property.PropertyType.HOTEL,
@@ -500,7 +535,8 @@ class BookingAdminCapacityTests(TestCase):
                 self.property.property_type = property_type
                 self.property.save(update_fields=["property_type"])
                 with transaction.atomic():
-                    form = self.activation_form(form_data)
+                    form = BookingAdmin.BookingAdminForm(data=form_data)
+                    self.assertIsNone(form.instance.pk)
                     self.assertFalse(form.is_valid())
                     self.assertIn("status", form.errors)
 
@@ -514,12 +550,183 @@ class BookingAdminCapacityTests(TestCase):
             1,
         )
 
-    def test_admin_can_activate_booking_within_capacity(self):
+    def test_admin_allows_new_pending_booking_within_capacity(self):
         self.unit.rooms_count = 2
         self.unit.save(update_fields=["rooms_count"])
-        form = self.activation_form(self.activation_form_data())
+        form = BookingAdmin.BookingAdminForm(
+            data=self.booking_form_data()
+        )
+
+        self.assertIsNone(form.instance.pk)
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_admin_cannot_confirm_pending_booking_without_payment(self):
+        self.target_booking.status = Booking.Status.PENDING
+        self.target_booking.save(update_fields=["status"])
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.CONFIRMED
+        form = self.existing_booking_form(form_data)
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("status", form.errors)
+        self.assertIn("owner booking API", str(form.errors["status"]))
+
+        self.target_booking.refresh_from_db()
+        self.assertEqual(self.target_booking.status, Booking.Status.PENDING)
+        self.assertFalse(Payment.objects.filter(booking=self.target_booking).exists())
+        self.assertFalse(
+            Payout.objects.filter(payment__booking=self.target_booking).exists()
+        )
+
+    def test_admin_post_keeps_pending_booking_when_confirmation_is_blocked(self):
+        self.target_booking.status = Booking.Status.PENDING
+        self.target_booking.save(update_fields=["status"])
+        booking_before = Booking.objects.filter(
+            pk=self.target_booking.pk
+        ).values().get()
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.CONFIRMED
+
+        response = self.post_admin_change(self.target_booking, form_data)
+
+        self.assertEqual(response.status_code, 200)
+        self.target_booking.refresh_from_db()
+        self.assertEqual(
+            Booking.objects.filter(pk=self.target_booking.pk).values().get(),
+            booking_before,
+        )
+        self.assertFalse(Payment.objects.filter(booking=self.target_booking).exists())
+        self.assertFalse(
+            Payout.objects.filter(payment__booking=self.target_booking).exists()
+        )
+
+    def test_admin_cannot_create_confirmed_booking_without_payment(self):
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.CONFIRMED
+        form = BookingAdmin.BookingAdminForm(data=form_data)
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("status", form.errors)
+        self.assertFalse(
+            Booking.objects.filter(
+                rental_unit=self.unit,
+                status=Booking.Status.CONFIRMED,
+            ).exists()
+        )
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(Payout.objects.exists())
+
+    def test_admin_add_post_cannot_create_confirmed_booking(self):
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.CONFIRMED
+        self.client.force_login(self.admin_user)
+
+        response = self.client.post(
+            reverse("admin:bookings_booking_add"),
+            {**form_data, "_save": "Save"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(
+            Booking.objects.filter(
+                rental_unit=self.unit,
+                status=Booking.Status.CONFIRMED,
+            ).exists()
+        )
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(Payout.objects.exists())
+
+    def test_admin_can_edit_existing_confirmed_booking_without_status_change(self):
+        self.unit.rooms_count = 2
+        self.unit.save(update_fields=["rooms_count"])
+        self.target_booking.status = Booking.Status.CONFIRMED
+        self.target_booking.save(update_fields=["status"])
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.CONFIRMED
+        form = self.existing_booking_form(form_data)
 
         self.assertTrue(form.is_valid(), form.errors)
+
+    def test_admin_post_can_edit_other_field_on_confirmed_booking(self):
+        self.unit.rooms_count = 2
+        self.unit.save(update_fields=["rooms_count"])
+        self.target_booking.status = Booking.Status.CONFIRMED
+        self.target_booking.save(update_fields=["status"])
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.CONFIRMED
+        form_data["contact_name"] = "Updated contact"
+
+        response = self.post_admin_change(self.target_booking, form_data)
+
+        self.assertEqual(response.status_code, 302)
+
+        self.target_booking.refresh_from_db()
+        self.assertEqual(self.target_booking.status, Booking.Status.CONFIRMED)
+        self.assertEqual(self.target_booking.contact_name, "Updated contact")
+
+    def test_admin_can_reject_pending_booking_without_payment(self):
+        self.target_booking.status = Booking.Status.PENDING
+        self.target_booking.save(update_fields=["status"])
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.REJECTED
+        form = self.existing_booking_form(form_data)
+
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_admin_post_allows_pending_to_rejected(self):
+        self.target_booking.status = Booking.Status.PENDING
+        self.target_booking.save(update_fields=["status"])
+        form_data = self.booking_form_data()
+        form_data["status"] = Booking.Status.REJECTED
+
+        response = self.post_admin_change(self.target_booking, form_data)
+
+        self.assertEqual(response.status_code, 302)
+        self.target_booking.refresh_from_db()
+        self.assertEqual(self.target_booking.status, Booking.Status.REJECTED)
+
+    def test_admin_cannot_change_confirmed_to_another_status(self):
+        self.target_booking.status = Booking.Status.CONFIRMED
+        self.target_booking.save(update_fields=["status"])
+        payment, payout = self.create_paid_payment_and_payout(
+            self.target_booking
+        )
+        booking_before = Booking.objects.filter(
+            pk=self.target_booking.pk
+        ).values().get()
+        payment_before = Payment.objects.filter(pk=payment.pk).values().get()
+        payout_before = Payout.objects.filter(pk=payout.pk).values().get()
+
+        for new_status in (
+            Booking.Status.REJECTED,
+            Booking.Status.CANCELLED,
+            Booking.Status.COMPLETED,
+            Booking.Status.NO_SHOW,
+        ):
+            with self.subTest(new_status=new_status):
+                form_data = self.booking_form_data()
+                form_data["status"] = new_status
+                response = self.post_admin_change(
+                    self.target_booking,
+                    form_data,
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.target_booking.refresh_from_db()
+                self.assertEqual(
+                    Booking.objects.filter(
+                        pk=self.target_booking.pk
+                    ).values().get(),
+                    booking_before,
+                )
+                self.assertEqual(
+                    Payment.objects.filter(pk=payment.pk).values().get(),
+                    payment_before,
+                )
+                self.assertEqual(
+                    Payout.objects.filter(pk=payout.pk).values().get(),
+                    payout_before,
+                )
 
 
 class OwnerBookingPaymentAPITests(APITestCase):
@@ -605,6 +812,43 @@ class OwnerBookingPaymentAPITests(APITestCase):
             format="json",
         )
 
+    def prepare_confirmed_payment_and_payout(self):
+        self.booking.status = Booking.Status.CONFIRMED
+        self.booking.save(update_fields=["status", "updated_at"])
+        payment = self.add_payment(Payment.Status.PAID)
+        payout = Payout.objects.create(
+            payment=payment,
+            gross_amount=payment.amount,
+            commission_rate=Decimal("3.00"),
+            commission_amount=Decimal("6.00"),
+            taxes_amount=Decimal("0.00"),
+            net_amount=Decimal("194.00"),
+            status=Payout.Status.PAID,
+            paid_at=timezone.now(),
+        )
+        return payment, payout
+
+    def assert_booking_financial_records_unchanged(
+        self,
+        payment,
+        payout,
+        booking_before,
+        payment_before,
+        payout_before,
+    ):
+        self.assertEqual(
+            Booking.objects.filter(pk=self.booking.pk).values().get(),
+            booking_before,
+        )
+        self.assertEqual(
+            Payment.objects.filter(pk=payment.pk).values().get(),
+            payment_before,
+        )
+        self.assertEqual(
+            Payout.objects.filter(pk=payout.pk).values().get(),
+            payout_before,
+        )
+
     def test_successful_payment_returns_confirmed_booking(self):
         self.add_default_card()
 
@@ -616,6 +860,95 @@ class OwnerBookingPaymentAPITests(APITestCase):
         self.assertEqual(response.data["status"], Booking.Status.CONFIRMED)
         self.assertEqual(self.booking.status, Booking.Status.CONFIRMED)
         self.assertEqual(payment.status, Payment.Status.PAID)
+        self.assertTrue(Payout.objects.filter(payment=payment).exists())
+
+    def test_owner_patch_rejects_unexpected_fields_without_changes(self):
+        payment, payout = self.prepare_confirmed_payment_and_payout()
+        booking_before = Booking.objects.filter(
+            pk=self.booking.pk
+        ).values().get()
+        payment_before = Payment.objects.filter(pk=payment.pk).values().get()
+        payout_before = Payout.objects.filter(pk=payout.pk).values().get()
+
+        response = self.client.patch(
+            self.url,
+            {
+                "status": Booking.Status.CANCELLED,
+                "contact_email": "changed@example.com",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assert_booking_financial_records_unchanged(
+            payment,
+            payout,
+            booking_before,
+            payment_before,
+            payout_before,
+        )
+
+    def test_owner_patch_rejects_non_object_json_without_changes(self):
+        payment, payout = self.prepare_confirmed_payment_and_payout()
+        booking_before = Booking.objects.filter(
+            pk=self.booking.pk
+        ).values().get()
+        payment_before = Payment.objects.filter(pk=payment.pk).values().get()
+        payout_before = Payout.objects.filter(pk=payout.pk).values().get()
+
+        response = self.client.patch(
+            self.url,
+            ["CANCELLED"],
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assert_booking_financial_records_unchanged(
+            payment,
+            payout,
+            booking_before,
+            payment_before,
+            payout_before,
+        )
+
+    def test_owner_patch_requires_status_without_changes(self):
+        payment, payout = self.prepare_confirmed_payment_and_payout()
+        booking_before = Booking.objects.filter(
+            pk=self.booking.pk
+        ).values().get()
+        payment_before = Payment.objects.filter(pk=payment.pk).values().get()
+        payout_before = Payout.objects.filter(pk=payout.pk).values().get()
+
+        response = self.client.patch(self.url, {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assert_booking_financial_records_unchanged(
+            payment,
+            payout,
+            booking_before,
+            payment_before,
+            payout_before,
+        )
+
+    def test_guest_cancellation_refunds_payment_and_cancels_payout(self):
+        self.add_default_card()
+        confirmation = self.confirm()
+        self.assertEqual(confirmation.status_code, status.HTTP_200_OK)
+        payment = Payment.objects.get(booking=self.booking)
+        payout = Payout.objects.get(payment=payment)
+
+        self.client.force_authenticate(self.guest)
+        cancellation = self.client.post(
+            reverse("booking-cancel", args=[self.booking.pk])
+        )
+
+        self.assertEqual(cancellation.status_code, status.HTTP_200_OK)
+        self.booking.refresh_from_db()
+        payment.refresh_from_db()
+        payout.refresh_from_db()
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(payment.status, Payment.Status.REFUNDED)
+        self.assertEqual(payout.status, Payout.Status.CANCELLED)
 
     def test_missing_card_returns_conflict_with_cancelled_booking(self):
         response = self.confirm()
@@ -703,3 +1036,475 @@ class OwnerBookingPaymentAPITests(APITestCase):
         self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
         self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
         self.assertEqual(Payment.objects.get(booking=self.booking).pk, payment.pk)
+
+
+class BookingAccessAPITests(APITestCase):
+    def setUp(self):
+        self.guest = User.objects.create_user(username="access_guest")
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.other_guest = User.objects.create_user(
+            username="access_other_guest"
+        )
+        Profile.objects.create(
+            user=self.other_guest,
+            role=Profile.Role.USER,
+        )
+        self.owner = User.objects.create_user(username="access_owner")
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.other_owner = User.objects.create_user(
+            username="access_other_owner"
+        )
+        Profile.objects.create(
+            user=self.other_owner,
+            role=Profile.Role.OWNER,
+        )
+        self.admin = User.objects.create_user(username="access_admin")
+        Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
+
+        self.property = self.create_property(self.owner, "Access property")
+        self.other_property = self.create_property(
+            self.other_owner,
+            "Other owner's property",
+        )
+        self.unit = self.create_unit(self.property, "Access unit")
+        self.other_unit = self.create_unit(
+            self.other_property,
+            "Other owner's unit",
+        )
+        self.own_booking = self.create_booking(
+            self.guest,
+            self.unit,
+            "guest@example.com",
+        )
+        self.other_booking = self.create_booking(
+            self.other_guest,
+            self.other_unit,
+            "other-guest@example.com",
+        )
+
+    def create_property(self, owner, title):
+        return Property.objects.create(
+            owner=owner,
+            title=title,
+            description="Access test property",
+            property_type=Property.PropertyType.APARTMENT,
+            address="10 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+
+    def create_unit(self, property_obj, title):
+        return RentalUnit.objects.create(
+            property=property_obj,
+            title=title,
+            room_type="APARTMENT",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+
+    def create_booking(self, guest, unit, contact_email):
+        check_in = timezone.localdate() + timedelta(days=20)
+        return Booking.objects.create(
+            user=guest,
+            rental_unit=unit,
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+            guests=1,
+            contact_name="Access Test Guest",
+            contact_phone="+380000000000",
+            contact_email=contact_email,
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+
+    def add_paid_payment_and_payout(self, booking):
+        payment = Payment.objects.create(
+            booking=booking,
+            amount=booking.total_price,
+            status=Payment.Status.PAID,
+            transaction_id=uuid.uuid4(),
+            paid_at=timezone.now(),
+        )
+        payout = Payout.objects.create(
+            payment=payment,
+            gross_amount=booking.total_price,
+            commission_rate=Decimal("3.00"),
+            commission_amount=Decimal("6.00"),
+            taxes_amount=Decimal("0.00"),
+            net_amount=Decimal("194.00"),
+            status=Payout.Status.PAID,
+            paid_at=timezone.now(),
+        )
+        return payment, payout
+
+    def test_guest_booking_list_contains_only_own_bookings(self):
+        self.client.force_authenticate(self.guest)
+
+        response = self.client.get(reverse("booking-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["id"] for item in response.data],
+            [self.own_booking.pk],
+        )
+
+    def test_guest_can_view_own_booking(self):
+        self.client.force_authenticate(self.guest)
+
+        response = self.client.get(
+            reverse("booking-detail", args=[self.own_booking.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], self.own_booking.pk)
+        self.assertEqual(response.data["contact_email"], "guest@example.com")
+
+    def test_guest_cannot_view_another_guests_booking(self):
+        self.client.force_authenticate(self.guest)
+
+        response = self.client.get(
+            reverse("booking-detail", args=[self.other_booking.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertNotIn("other-guest@example.com", str(response.data))
+
+    def test_guest_cannot_cancel_another_guests_booking_without_changes(self):
+        payment, payout = self.add_paid_payment_and_payout(self.other_booking)
+        booking_before = Booking.objects.filter(
+            pk=self.other_booking.pk
+        ).values().get()
+        payment_before = Payment.objects.filter(pk=payment.pk).values().get()
+        payout_before = Payout.objects.filter(pk=payout.pk).values().get()
+        self.client.force_authenticate(self.guest)
+
+        response = self.client.post(
+            reverse("booking-cancel", args=[self.other_booking.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            Booking.objects.filter(pk=self.other_booking.pk).values().get(),
+            booking_before,
+        )
+        self.assertEqual(
+            Payment.objects.filter(pk=payment.pk).values().get(),
+            payment_before,
+        )
+        self.assertEqual(
+            Payout.objects.filter(pk=payout.pk).values().get(),
+            payout_before,
+        )
+
+    def test_owner_and_admin_cannot_cancel_their_own_bookings(self):
+        for user in (self.owner, self.admin):
+            with self.subTest(role=user.profile.role):
+                booking = self.create_booking(
+                    user,
+                    self.unit,
+                    f"{user.username}@example.com",
+                )
+                booking.status = Booking.Status.CONFIRMED
+                booking.save(update_fields=["status", "updated_at"])
+                payment, payout = self.add_paid_payment_and_payout(booking)
+                booking_before = Booking.objects.filter(
+                    pk=booking.pk
+                ).values().get()
+                payment_before = Payment.objects.filter(
+                    pk=payment.pk
+                ).values().get()
+                payout_before = Payout.objects.filter(
+                    pk=payout.pk
+                ).values().get()
+                self.client.force_authenticate(user)
+
+                response = self.client.post(
+                    reverse("booking-cancel", args=[booking.pk])
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_403_FORBIDDEN,
+                )
+                self.assertEqual(
+                    Booking.objects.filter(pk=booking.pk).values().get(),
+                    booking_before,
+                )
+                self.assertEqual(
+                    Payment.objects.filter(pk=payment.pk).values().get(),
+                    payment_before,
+                )
+                self.assertEqual(
+                    Payout.objects.filter(pk=payout.pk).values().get(),
+                    payout_before,
+                )
+
+    def test_guest_patch_to_booking_detail_is_not_allowed(self):
+        booking_before = Booking.objects.filter(
+            pk=self.own_booking.pk
+        ).values().get()
+        self.client.force_authenticate(self.guest)
+
+        response = self.client.patch(
+            reverse("booking-detail", args=[self.own_booking.pk]),
+            {"status": Booking.Status.CANCELLED},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        self.assertEqual(
+            Booking.objects.filter(pk=self.own_booking.pk).values().get(),
+            booking_before,
+        )
+
+    def test_owner_booking_list_excludes_other_owners_and_their_contacts(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get(reverse("owner-booking-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["id"] for item in response.data],
+            [self.own_booking.pk],
+        )
+        self.assertEqual(
+            response.data[0]["contact_email"],
+            "guest@example.com",
+        )
+        self.assertNotIn("other-guest@example.com", str(response.data))
+
+    def test_owner_cannot_update_another_owners_booking(self):
+        booking_before = Booking.objects.filter(
+            pk=self.other_booking.pk
+        ).values().get()
+        self.client.force_authenticate(self.owner)
+
+        for requested_status in (
+            Booking.Status.CONFIRMED,
+            Booking.Status.REJECTED,
+        ):
+            with self.subTest(requested_status=requested_status):
+                response = self.client.patch(
+                    reverse(
+                        "owner-booking-update",
+                        args=[self.other_booking.pk],
+                    ),
+                    {
+                        "status": requested_status,
+                        "contact_email": "changed@example.com",
+                    },
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(
+                    Booking.objects.filter(
+                        pk=self.other_booking.pk
+                    ).values().get(),
+                    booking_before,
+                )
+        self.assertFalse(
+            Payment.objects.filter(booking=self.other_booking).exists()
+        )
+        self.assertFalse(
+            Payout.objects.filter(
+                payment__booking=self.other_booking
+            ).exists()
+        )
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "Booking payment concurrency requires PostgreSQL.",
+)
+class ConcurrentBookingPaymentAPITests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.guest = User.objects.create_user(username="concurrent_pay_guest")
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        self.owner = User.objects.create_user(username="concurrent_pay_owner")
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Concurrent payment stay",
+            description="Concurrent payment test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="9 Test Street",
+            city="Kyiv",
+            status=Property.Status.PUBLISHED,
+        )
+        self.unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Concurrent payment unit",
+            room_type="APARTMENT",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+        check_in = timezone.localdate() + timedelta(days=30)
+        self.booking = Booking.objects.create(
+            user=self.guest,
+            rental_unit=self.unit,
+            check_in=check_in,
+            check_out=check_in + timedelta(days=2),
+            guests=1,
+            contact_name="Concurrent Guest",
+            contact_phone="+380000000000",
+            contact_email="concurrent@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+
+    def add_default_card(self):
+        today = timezone.localdate()
+        return PaymentMethod.objects.create(
+            user=self.guest,
+            cardholder_name="TEST GUEST",
+            brand=PaymentMethod.Brand.VISA,
+            last4="4242",
+            expiry_month=today.month,
+            expiry_year=today.year + 1,
+            status=PaymentMethod.Status.VERIFIED,
+            is_default=True,
+        )
+
+    def add_paid_payment_and_payout(self):
+        payment = Payment.objects.create(
+            booking=self.booking,
+            amount=self.booking.total_price,
+            status=Payment.Status.PAID,
+            transaction_id=uuid.uuid4(),
+            paid_at=timezone.now(),
+        )
+        payout = Payout.objects.create(
+            payment=payment,
+            gross_amount=self.booking.total_price,
+            commission_rate=Decimal("3.00"),
+            commission_amount=Decimal("6.00"),
+            taxes_amount=Decimal("0.00"),
+            net_amount=Decimal("194.00"),
+            status=Payout.Status.PAID,
+            paid_at=timezone.now(),
+        )
+        self.booking.status = Booking.Status.CONFIRMED
+        self.booking.save(update_fields=["status", "updated_at"])
+        return payment, payout
+
+    def run_concurrently(self, requests):
+        barrier = threading.Barrier(len(requests))
+
+        def send(user, method, url, data):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(user=user)
+                barrier.wait(timeout=10)
+                if method == "PATCH":
+                    response = client.patch(url, data, format="json")
+                else:
+                    response = client.post(url, data, format="json")
+                return response.status_code
+            except Exception as error:
+                return error
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=len(requests)) as executor:
+            futures = [
+                executor.submit(send, user, method, url, data)
+                for user, method, url, data in requests
+            ]
+            return [future.result(timeout=30) for future in futures]
+
+    def confirm_request(self):
+        return (
+            self.owner,
+            "PATCH",
+            reverse("owner-booking-update", args=[self.booking.pk]),
+            {"status": Booking.Status.CONFIRMED},
+        )
+
+    def cancel_request(self):
+        return (
+            self.guest,
+            "POST",
+            reverse("booking-cancel", args=[self.booking.pk]),
+            {},
+        )
+
+    def assert_no_worker_errors(self, results):
+        for result in results:
+            self.assertNotIsInstance(result, Exception)
+
+    def test_concurrent_confirmations_create_one_payment_and_payout(self):
+        self.add_default_card()
+
+        results = self.run_concurrently(
+            [self.confirm_request(), self.confirm_request()]
+        )
+
+        self.assert_no_worker_errors(results)
+        self.assertCountEqual(
+            results,
+            [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST],
+        )
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, Booking.Status.CONFIRMED)
+        payments = Payment.objects.filter(booking=self.booking)
+        self.assertEqual(payments.count(), 1)
+        payment = payments.get()
+        self.assertEqual(payment.status, Payment.Status.PAID)
+        self.assertEqual(Payout.objects.filter(payment=payment).count(), 1)
+        self.assertEqual(
+            Payout.objects.get(payment=payment).status,
+            Payout.Status.PAID,
+        )
+
+    def test_concurrent_cancellations_refund_once_and_cancel_payout(self):
+        payment, payout = self.add_paid_payment_and_payout()
+
+        results = self.run_concurrently(
+            [self.cancel_request(), self.cancel_request()]
+        )
+
+        self.assert_no_worker_errors(results)
+        self.assertCountEqual(
+            results,
+            [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST],
+        )
+        self.booking.refresh_from_db()
+        payment.refresh_from_db()
+        payout.refresh_from_db()
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        self.assertEqual(payment.status, Payment.Status.REFUNDED)
+        self.assertEqual(payout.status, Payout.Status.CANCELLED)
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+        self.assertEqual(Payout.objects.filter(payment=payment).count(), 1)
+
+    def test_concurrent_confirmation_and_cancellation_end_consistently(self):
+        self.add_default_card()
+
+        results = self.run_concurrently(
+            [self.confirm_request(), self.cancel_request()]
+        )
+
+        self.assert_no_worker_errors(results)
+        self.assertTrue(all(code in {200, 400} for code in results), results)
+        self.booking.refresh_from_db()
+        payments = list(Payment.objects.filter(booking=self.booking))
+        payouts = list(Payout.objects.filter(payment__booking=self.booking))
+
+        self.assertEqual(self.booking.status, Booking.Status.CANCELLED)
+        if not payments:
+            # Cancellation acquired the locks first; confirmation was rejected.
+            self.assertEqual(payouts, [])
+        else:
+            # Confirmation acquired the locks first; cancellation refunded it.
+            self.assertEqual(len(payments), 1)
+            self.assertEqual(payments[0].status, Payment.Status.REFUNDED)
+            self.assertEqual(len(payouts), 1)
+            self.assertEqual(payouts[0].status, Payout.Status.CANCELLED)

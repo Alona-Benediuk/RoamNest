@@ -71,6 +71,27 @@ class BookingAdmin(admin.ModelAdmin):
                     )
                     return cleaned_data
 
+            if old_booking is None:
+                allowed_initial_status = Booking.Status.PENDING
+                status_change_allowed = new_status == allowed_initial_status
+            else:
+                old_status = old_booking["status"]
+                status_change_allowed = (
+                    new_status == old_status
+                    or (
+                        old_status == Booking.Status.PENDING
+                        and new_status == Booking.Status.REJECTED
+                    )
+                )
+
+            if not status_change_allowed:
+                self.add_error(
+                    "status",
+                    "This status change is not allowed through Django Admin. "
+                    "Use the owner booking API to process the transition.",
+                )
+                return cleaned_data
+
             old_rental_unit_id = (
                 old_booking["rental_unit_id"] if old_booking else None
             )

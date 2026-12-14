@@ -3,6 +3,7 @@ from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin
 
+from .admin_access import sync_admin_staff_flag
 from .models import Profile
 
 
@@ -55,6 +56,12 @@ class ProfileRoleFilter(admin.SimpleListFilter):
 
 class CustomUserAdmin(UserAdmin):
     inlines = (ProfileInline,)
+
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        profile = getattr(form.instance, "profile", None)
+        if profile is not None:
+            sync_admin_staff_flag(form.instance, profile.role)
 
     list_display = (
         "username",
@@ -131,6 +138,10 @@ class ProfileAdmin(admin.ModelAdmin):
     )
 
     readonly_fields = ("created_at", "updated_at")
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        sync_admin_staff_flag(obj.user, obj.role)
 
     def get_readonly_fields(self, request, obj=None):
         fields = ["created_at", "updated_at"]

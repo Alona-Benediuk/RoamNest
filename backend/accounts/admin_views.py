@@ -6,6 +6,7 @@ from rest_framework.views import APIView
 from django.contrib.auth import get_user_model
 from django.db import transaction
 
+from .admin_access import sync_admin_staff_flag
 from .models import Profile
 
 User = get_user_model()
@@ -176,6 +177,7 @@ class AdminUserUpdateAPIView(APIView):
 
             profile.role = new_role
             profile.save(update_fields=["role", "updated_at"])
+            sync_admin_staff_flag(user, new_role)
 
         if "is_active" in request.data:
             user.is_active = new_is_active
