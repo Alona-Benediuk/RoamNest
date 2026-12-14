@@ -625,6 +625,7 @@ class PropertyListAPIView(APIView):
             "amenities",
             "images",
             "categories",
+            "policy__checkout_instructions",
         ).distinct()
 
         serializer = PropertyListSerializer(properties, many=True)
