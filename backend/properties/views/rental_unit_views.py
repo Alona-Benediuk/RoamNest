@@ -68,6 +68,19 @@ class PropertyRentalUnitListCreateAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        if property_obj.property_type in (
+            Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "Rental units are not allowed for APARTMENT or HOUSE properties."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = RentalUnitWriteSerializer(data=request.data)
 
         if not serializer.is_valid():

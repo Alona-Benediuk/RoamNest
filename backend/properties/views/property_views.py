@@ -162,6 +162,23 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
         amenities = validated_data.pop("amenities", None)
         categories = validated_data.pop("categories", None)
 
+        new_property_type = validated_data.get("property_type")
+        if (
+            new_property_type
+            in (
+                Property.PropertyType.APARTMENT,
+                Property.PropertyType.HOUSE,
+            )
+            and new_property_type != instance.property_type
+            and instance.rental_units.exists()
+        ):
+            raise serializers.ValidationError({
+                "property_type": (
+                    "Cannot change property type to APARTMENT or HOUSE "
+                    "while rental units exist."
+                )
+            })
+
         latitude = validated_data.pop("latitude", None)
         longitude = validated_data.pop("longitude", None)
 
