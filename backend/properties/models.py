@@ -1,5 +1,6 @@
 ﻿
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 from datetime import time
@@ -241,6 +242,30 @@ class PropertyImage(models.Model):
     )
     is_main = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def clean(self):
+        super().clean()
+
+        if self.rental_unit_id is None:
+            return
+
+        rental_unit_property_id = RentalUnit.objects.filter(
+            pk=self.rental_unit_id
+        ).values_list("property_id", flat=True).first()
+
+        if (
+            rental_unit_property_id is not None
+            and rental_unit_property_id != self.property_id
+        ):
+            raise ValidationError({
+                "rental_unit": (
+                    "Rental unit must belong to the same property."
+                )
+            })
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Image - {self.property.title}"

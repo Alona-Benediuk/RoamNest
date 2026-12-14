@@ -7,6 +7,8 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection, transaction
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
@@ -21,6 +23,7 @@ from payments.models import PaymentMethod
 from properties.models import (
     CheckoutInstruction,
     Property,
+    PropertyImage,
     PropertyPolicy,
     RentalUnit,
 )
@@ -757,6 +760,146 @@ class PropertyPolicyUpdateAPITests(APITestCase):
         self.assertFalse(
             PropertyPolicy.objects.filter(property=self.property).exists()
         )
+
+
+class PropertyImageIntegrityTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="image_integrity_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        self.property = self.make_property("Image property")
+        self.other_property = self.make_property("Other image property")
+        self.rental_unit = self.make_rental_unit(self.property)
+        self.other_rental_unit = self.make_rental_unit(self.other_property)
+
+    def make_property(self, title):
+        return Property.objects.create(
+            owner=self.owner,
+            title=title,
+            description="Image integrity test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="9 Test Street",
+            city="Kyiv",
+        )
+
+    def make_rental_unit(self, property_obj):
+        return RentalUnit.objects.create(
+            property=property_obj,
+            title="Image test room",
+            room_type="ROOM",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+        )
+
+    def image(self, property_obj, rental_unit=None):
+        return PropertyImage(
+            property=property_obj,
+            rental_unit=rental_unit,
+            image_url="https://example.com/photo.jpg",
+        )
+
+    def test_image_with_property_rental_unit_pair_saves(self):
+        image = self.image(self.property, self.rental_unit)
+
+        image.save()
+
+        self.assertTrue(PropertyImage.objects.filter(pk=image.pk).exists())
+
+    def test_image_without_rental_unit_saves(self):
+        image = self.image(self.property)
+
+        image.save()
+
+        self.assertIsNone(image.rental_unit_id)
+
+    def test_direct_save_rejects_rental_unit_from_another_property(self):
+        image = self.image(self.property, self.other_rental_unit)
+
+        with self.assertRaises(ValidationError):
+            image.save()
+
+        self.assertFalse(PropertyImage.objects.filter(property=self.property).exists())
+
+    def test_admin_rejects_creating_mismatched_image(self):
+        admin_user = User.objects.create_superuser(
+            username="image_admin_create",
+            email="image_admin_create@example.com",
+            password="safe-password",
+        )
+        self.client.force_login(admin_user)
+
+        response = self.client.post(
+            reverse("admin:properties_propertyimage_add"),
+            {
+                "property": self.property.pk,
+                "rental_unit": self.other_rental_unit.pk,
+                "image_url": "https://example.com/photo.jpg",
+                "image_key": "",
+                "is_main": "on",
+                "_save": "Save",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("rental_unit", response.context["adminform"].form.errors)
+        self.assertFalse(PropertyImage.objects.exists())
+
+    def test_admin_rejects_editing_image_to_mismatched_pair(self):
+        image = self.image(self.property, self.rental_unit)
+        image.save()
+        admin_user = User.objects.create_superuser(
+            username="image_admin_edit",
+            email="image_admin_edit@example.com",
+            password="safe-password",
+        )
+        self.client.force_login(admin_user)
+
+        response = self.client.post(
+            reverse(
+                "admin:properties_propertyimage_change",
+                args=[image.pk],
+            ),
+            {
+                "property": self.property.pk,
+                "rental_unit": self.other_rental_unit.pk,
+                "image_url": image.image_url,
+                "image_key": image.image_key,
+                "is_main": "on",
+                "_save": "Save",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("rental_unit", response.context["adminform"].form.errors)
+        image.refresh_from_db()
+        self.assertEqual(image.rental_unit_id, self.rental_unit.pk)
+        self.assertEqual(image.property_id, self.property.pk)
+
+    def test_api_keeps_friendly_error_for_mismatched_rental_unit(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.post(
+            reverse("property-image-create", args=[self.property.pk]),
+            {
+                "rental_unit": str(self.other_rental_unit.pk),
+                "image": SimpleUploadedFile(
+                    "photo.jpg",
+                    b"\xff\xd8\xff" + b"\x00" * 20,
+                    content_type="image/jpeg",
+                ),
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("rental_unit", response.data)
+        self.assertIn(
+            "Rental unit not found for this property.",
+            str(response.data["rental_unit"]),
+        )
+        self.assertFalse(PropertyImage.objects.exists())
 
 
 class PropertyListQueryCountTests(APITestCase):
