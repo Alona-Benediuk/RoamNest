@@ -1357,6 +1357,83 @@ class AdminPropertyDeleteRollbackTests(TransactionTestCase):
         )
 
 
+class PropertyCoordinateValidationAPITests(APITestCase):
+    def setUp(self):
+        owner = User.objects.create_user(
+            username="coordinate_validation_owner",
+            password="safe-password",
+        )
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.client.force_authenticate(owner)
+
+    def property_payload(self, latitude, longitude):
+        return {
+            "title": "Coordinate validation stay",
+            "description": "Coordinate validation test",
+            "property_type": Property.PropertyType.HOTEL,
+            "address": "16 Test Street",
+            "city": "Kyiv",
+            "country": "Ukraine",
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+
+    def test_coordinate_range_boundaries_are_accepted(self):
+        boundary_pairs = (
+            ("-90.00000000000000", "0"),
+            ("90.00000000000000", "0"),
+            ("0", "-180.00000000000000"),
+            ("0", "180.00000000000000"),
+        )
+
+        with patch(
+            "properties.views.property_views.get_city_center_coordinates",
+            return_value=(0, 0),
+        ):
+            for latitude, longitude in boundary_pairs:
+                with self.subTest(latitude=latitude, longitude=longitude):
+                    response = self.client.post(
+                        reverse("property-list"),
+                        self.property_payload(latitude, longitude),
+                        format="json",
+                    )
+
+                    self.assertEqual(
+                        response.status_code,
+                        status.HTTP_201_CREATED,
+                    )
+
+    def test_latitude_outside_range_is_rejected(self):
+        for latitude in ("-90.00000000000001", "90.00000000000001"):
+            with self.subTest(latitude=latitude):
+                response = self.client.post(
+                    reverse("property-list"),
+                    self.property_payload(latitude, "0"),
+                    format="json",
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_400_BAD_REQUEST,
+                )
+                self.assertIn("latitude", response.data)
+
+    def test_longitude_outside_range_is_rejected(self):
+        for longitude in ("-180.00000000000001", "180.00000000000001"):
+            with self.subTest(longitude=longitude):
+                response = self.client.post(
+                    reverse("property-list"),
+                    self.property_payload("0", longitude),
+                    format="json",
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_400_BAD_REQUEST,
+                )
+                self.assertIn("longitude", response.data)
+
+
 class PropertyListQueryCountTests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
