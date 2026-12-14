@@ -495,18 +495,8 @@ class PropertyListAPIView(APIView):
         rental_unit_query = RentalUnit.objects.filter(is_published=True)
 
         if guests_count is not None:
-            hostel = Property.PropertyType.HOSTEL
-
             rental_unit_query = rental_unit_query.filter(
-                Q(
-                    property__property_type=hostel,
-                    rooms_count__gte=guests_count,
-                )
-                |
-                (
-                    ~Q(property__property_type=hostel)
-                    & Q(max_guests__gte=guests_count)
-                )
+                max_guests__gte=guests_count
             )
 
         if max_guests_count is not None:
