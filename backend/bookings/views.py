@@ -10,6 +10,7 @@ from rest_framework import status
 from .models import Booking
 from .serializers import BookingSerializer
 from .capacity import lock_property_booking_capacity
+from .expiration import is_pending_booking_expired
 from properties.models import RentalUnit
 from payments.services import (
     process_booking_payment,
@@ -428,6 +429,23 @@ class OwnerBookingUpdateAPIView(APIView):
                         "allowed_statuses": sorted(allowed_statuses),
                     },
                     status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # get_locked_booking() has acquired the RentalUnit and Booking
+            # row locks; check the deadline before any mock-payment work.
+            if (
+                new_status == Booking.Status.CONFIRMED
+                and is_pending_booking_expired(booking)
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "This booking has expired and can no longer "
+                            "be confirmed."
+                        ),
+                        "booking": BookingSerializer(booking).data,
+                    },
+                    status=status.HTTP_409_CONFLICT,
                 )
 
             today = timezone.localdate()

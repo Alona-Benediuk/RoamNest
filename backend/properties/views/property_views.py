@@ -14,6 +14,7 @@ from django.utils import timezone
 from bookings.models import Booking
 from bookings.capacity import lock_property_booking_capacity
 from bookings.availability import maximum_simultaneous_occupancy
+from bookings.expiration import active_booking_condition
 from ..locking import lock_property_rental_unit_publication
 
 from rest_framework import serializers, status
@@ -159,10 +160,10 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
 
         new_property_type = validated_data.get("property_type")
         if new_property_type and new_property_type != instance.property_type:
+            now = timezone.now()
             if Booking.objects.filter(
                 rental_unit__property=instance,
-                status__in=[Booking.Status.PENDING, Booking.Status.CONFIRMED],
-            ).exists():
+            ).filter(active_booking_condition(now=now)).exists():
                 raise serializers.ValidationError({
                     "property_type": "Cannot change property type while active bookings exist."
                 })
@@ -309,25 +310,18 @@ def _filter_available_rental_units(
     check_out,
     guests,
 ):
+    now = timezone.now()
     # Активні бронювання, які перетинаються з обраним періодом.
     overlapping_bookings = Booking.objects.filter(
         rental_unit_id=OuterRef("pk"),
-        status__in=[
-            Booking.Status.PENDING,
-            Booking.Status.CONFIRMED,
-        ],
         check_in__lt=check_out,
         check_out__gt=check_in,
-    )
+    ).filter(active_booking_condition(now=now))
     overlapping_property_bookings = Booking.objects.filter(
         rental_unit__property_id=OuterRef("property_id"),
-        status__in=[
-            Booking.Status.PENDING,
-            Booking.Status.CONFIRMED,
-        ],
         check_in__lt=check_out,
         check_out__gt=check_in,
-    )
+    ).filter(active_booking_condition(now=now))
 
     hotel = Property.PropertyType.HOTEL
     hostel = Property.PropertyType.HOSTEL
@@ -348,10 +342,11 @@ def _filter_available_rental_units(
     if capacity_unit_ids:
         active_bookings = Booking.objects.filter(
             rental_unit_id__in=capacity_unit_ids,
-            status__in=[Booking.Status.PENDING, Booking.Status.CONFIRMED],
             check_in__lt=check_out,
             check_out__gt=check_in,
-        ).only("rental_unit_id", "check_in", "check_out", "guests")
+        ).filter(active_booking_condition(now=now)).only(
+            "rental_unit_id", "check_in", "check_out", "guests"
+        )
         for booking in active_bookings:
             bookings_by_unit[booking.rental_unit_id].append(booking)
 

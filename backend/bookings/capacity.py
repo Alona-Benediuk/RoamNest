@@ -2,13 +2,8 @@ from django.db import connection
 from django.db.utils import NotSupportedError
 
 from .availability import maximum_simultaneous_occupancy
+from .expiration import active_booking_condition
 from .models import Booking
-
-
-ACTIVE_BOOKING_STATUSES = [
-    Booking.Status.PENDING,
-    Booking.Status.CONFIRMED,
-]
 
 
 def lock_property_booking_capacity(property_id):
@@ -46,6 +41,7 @@ def maximum_active_booking_occupancy(
     *,
     exclude_booking_id=None,
     additional_booking=None,
+    now=None,
 ):
     """Return peak active occupancy under the unit's availability rules."""
     property_type = rental_unit.property.property_type
@@ -58,8 +54,7 @@ def maximum_active_booking_occupancy(
 
     active_bookings = Booking.objects.filter(
         rental_unit_id=rental_unit.pk,
-        status__in=ACTIVE_BOOKING_STATUSES,
-    )
+    ).filter(active_booking_condition(now=now))
     if exclude_booking_id is not None:
         active_bookings = active_bookings.exclude(pk=exclude_booking_id)
 
