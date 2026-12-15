@@ -97,6 +97,7 @@ class CapacityBookingAPITests(APITestCase):
     def setUp(self):
         self.guest = User.objects.create_user(
             username="capacity_guest",
+            email="capacity_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
@@ -315,7 +316,10 @@ class CapacityBookingAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_deactivating_first_unit_does_not_free_its_booked_dates(self):
-        owner = User.objects.create_user(username="apartment_unit_owner")
+        owner = User.objects.create_user(
+            username="apartment_unit_owner",
+            email="apartment_unit_owner@example.com",
+        )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
         self.property.owner = owner
         self.property.property_type = Property.PropertyType.APARTMENT
@@ -709,7 +713,10 @@ class ConcurrentCapacityBookingTests(
     reset_sequences = True
 
     def setUp(self):
-        self.guest = User.objects.create_user(username="lock_guest")
+        self.guest = User.objects.create_user(
+            username="lock_guest",
+            email="lock_guest@example.com",
+        )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
         self.property = Property.objects.create(
             owner=self.guest,
@@ -809,7 +816,10 @@ class ConcurrentCapacityBookingTests(
         self.assertFalse(available)
 
     def test_expired_confirmation_racing_new_booking_never_creates_payment(self):
-        owner = User.objects.create_user(username="expiry_race_owner")
+        owner = User.objects.create_user(
+            username="expiry_race_owner",
+            email="expiry_race_owner@example.com",
+        )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
         self.property.owner = owner
         self.property.save(update_fields=["owner"])
@@ -914,9 +924,15 @@ class ConcurrentCapacityBookingTests(
 
 class BookingAdminCapacityTests(TestCase):
     def setUp(self):
-        guest = User.objects.create_user(username="admin_capacity_guest")
+        guest = User.objects.create_user(
+            username="admin_capacity_guest",
+            email="admin_capacity_guest@example.com",
+        )
         Profile.objects.create(user=guest, role=Profile.Role.USER)
-        owner = User.objects.create_user(username="admin_capacity_owner")
+        owner = User.objects.create_user(
+            username="admin_capacity_owner",
+            email="admin_capacity_owner@example.com",
+        )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
         self.property = Property.objects.create(
             owner=owner,
@@ -965,6 +981,7 @@ class BookingAdminCapacityTests(TestCase):
         )
         self.admin_user = User.objects.create_user(
             username="booking_admin",
+            email="booking_admin@example.com",
             password="admin-password",
             is_staff=True,
             is_superuser=True,
@@ -1288,12 +1305,14 @@ class OwnerBookingPaymentAPITests(APITestCase):
     def setUp(self):
         self.guest = User.objects.create_user(
             username="guest",
+            email="booking_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
 
         self.owner = User.objects.create_user(
             username="owner",
+            email="booking_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -1630,25 +1649,36 @@ class OwnerBookingPaymentAPITests(APITestCase):
 
 class BookingAccessAPITests(APITestCase):
     def setUp(self):
-        self.guest = User.objects.create_user(username="access_guest")
+        self.guest = User.objects.create_user(
+            username="access_guest",
+            email="access_guest@example.com",
+        )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
         self.other_guest = User.objects.create_user(
-            username="access_other_guest"
+            username="access_other_guest",
+            email="access_other_guest@example.com",
         )
         Profile.objects.create(
             user=self.other_guest,
             role=Profile.Role.USER,
         )
-        self.owner = User.objects.create_user(username="access_owner")
+        self.owner = User.objects.create_user(
+            username="access_owner",
+            email="access_owner@example.com",
+        )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.other_owner = User.objects.create_user(
-            username="access_other_owner"
+            username="access_other_owner",
+            email="access_other_owner@example.com",
         )
         Profile.objects.create(
             user=self.other_owner,
             role=Profile.Role.OWNER,
         )
-        self.admin = User.objects.create_user(username="access_admin")
+        self.admin = User.objects.create_user(
+            username="access_admin",
+            email="access_admin@example.com",
+        )
         Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
 
         self.property = self.create_property(self.owner, "Access property")
@@ -1930,9 +1960,15 @@ class ConcurrentBookingPaymentAPITests(
     reset_sequences = True
 
     def setUp(self):
-        self.guest = User.objects.create_user(username="concurrent_pay_guest")
+        self.guest = User.objects.create_user(
+            username="concurrent_pay_guest",
+            email="concurrent_pay_guest@example.com",
+        )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
-        self.owner = User.objects.create_user(username="concurrent_pay_owner")
+        self.owner = User.objects.create_user(
+            username="concurrent_pay_owner",
+            email="concurrent_pay_owner@example.com",
+        )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.property = Property.objects.create(
             owner=self.owner,

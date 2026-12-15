@@ -37,11 +37,13 @@ class RentalUnitCapacityUpdateAPITests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="capacity_update_owner",
+            email="capacity_update_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.guest = User.objects.create_user(
             username="capacity_update_guest",
+            email="capacity_update_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
@@ -277,6 +279,7 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="rental_unit_type_owner",
+            email="rental_unit_type_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -492,7 +495,10 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
             "Booked hotel", Property.PropertyType.HOTEL
         )
         unit = self.make_rental_unit(property_obj)
-        guest = User.objects.create_user(username="type_change_guest")
+        guest = User.objects.create_user(
+            username="type_change_guest",
+            email="type_change_guest@example.com",
+        )
         Booking.objects.create(
             user=guest,
             rental_unit=unit,
@@ -523,7 +529,10 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
             Property.PropertyType.HOTEL,
         )
         unit = self.make_rental_unit(property_obj)
-        guest = User.objects.create_user(username="expired_type_guest")
+        guest = User.objects.create_user(
+            username="expired_type_guest",
+            email="expired_type_guest@example.com",
+        )
         booking = Booking.objects.create(
             user=guest,
             rental_unit=unit,
@@ -557,6 +566,7 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
     def test_other_owner_cannot_create_rental_unit(self):
         other_owner = User.objects.create_user(
             username="other_rental_unit_type_owner",
+            email="other_rental_unit_type_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=other_owner, role=Profile.Role.OWNER)
@@ -581,7 +591,10 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
 
 class RentalUnitAdminPublicationTests(APITestCase):
     def setUp(self):
-        self.owner = User.objects.create_user(username="unit_admin_owner")
+        self.owner = User.objects.create_user(
+            username="unit_admin_owner",
+            email="unit_admin_owner@example.com",
+        )
         self.property = Property.objects.create(
             owner=self.owner,
             title="Admin apartment",
@@ -759,6 +772,7 @@ class PropertyGeocodingFallbackAPITests(APITestCase):
     def setUp(self):
         owner = User.objects.create_user(
             username="geocoding_fallback_owner",
+            email="geocoding_fallback_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
@@ -892,9 +906,15 @@ class ConcurrentRentalUnitCapacityTests(TransactionTestCase):
     reset_sequences = True
 
     def setUp(self):
-        self.owner = User.objects.create_user(username="capacity_race_owner")
+        self.owner = User.objects.create_user(
+            username="capacity_race_owner",
+            email="capacity_race_owner@example.com",
+        )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
-        self.guest = User.objects.create_user(username="capacity_race_guest")
+        self.guest = User.objects.create_user(
+            username="capacity_race_guest",
+            email="capacity_race_guest@example.com",
+        )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
         self.property = Property.objects.create(
             owner=self.owner,
@@ -1091,11 +1111,13 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
     def setUp(self):
         owner = User.objects.create_user(
             username="search_owner",
+            email="search_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
         guest = User.objects.create_user(
             username="search_guest",
+            email="search_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=guest, role=Profile.Role.USER)
@@ -1318,6 +1340,7 @@ class PropertyPolicyUpdateAPITests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="policy_update_owner",
+            email="policy_update_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -1471,6 +1494,7 @@ class PropertyImageIntegrityTests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="image_integrity_owner",
+            email="image_integrity_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -1611,11 +1635,13 @@ class PropertyLifecycleAPITests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="property_lifecycle_owner",
+            email="property_lifecycle_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.other_owner = User.objects.create_user(
             username="property_lifecycle_other_owner",
+            email="property_lifecycle_other_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(
@@ -1624,6 +1650,7 @@ class PropertyLifecycleAPITests(APITestCase):
         )
         self.guest = User.objects.create_user(
             username="property_lifecycle_guest",
+            email="property_lifecycle_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
@@ -1734,11 +1761,13 @@ class RentalUnitOwnerAccessAPITests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="unit_access_owner",
+            email="unit_access_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.other_owner = User.objects.create_user(
             username="unit_access_other_owner",
+            email="unit_access_other_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(
@@ -1808,6 +1837,7 @@ class PropertyImageDeleteAPITests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="image_delete_owner",
+            email="image_delete_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -1853,16 +1883,19 @@ class AdminPropertyDeleteStorageTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
             username="storage_delete_admin",
+            email="storage_delete_admin@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
         self.owner = User.objects.create_user(
             username="storage_delete_owner",
+            email="storage_delete_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.guest = User.objects.create_user(
             username="storage_delete_guest",
+            email="storage_delete_guest@example.com",
             password="safe-password",
         )
         self.property = Property.objects.create(
@@ -1977,11 +2010,13 @@ class AdminPropertyDeleteRollbackTests(TransactionTestCase):
     def setUp(self):
         admin = User.objects.create_user(
             username="storage_rollback_admin",
+            email="storage_rollback_admin@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=admin, role=Profile.Role.ADMIN)
         owner = User.objects.create_user(
             username="storage_rollback_owner",
+            email="storage_rollback_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
@@ -2027,6 +2062,7 @@ class PropertyCoordinateValidationAPITests(APITestCase):
     def setUp(self):
         owner = User.objects.create_user(
             username="coordinate_validation_owner",
+            email="coordinate_validation_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=owner, role=Profile.Role.OWNER)
@@ -2104,6 +2140,7 @@ class PropertyListQueryCountTests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
             username="property_query_owner",
+            email="property_query_owner@example.com",
             password="safe-password",
         )
         self.properties = [self.create_property("Query property 0")]

@@ -1,7 +1,7 @@
 ﻿
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -13,6 +13,20 @@ from rest_framework_simplejwt.exceptions import TokenError
 
 from .models import Profile
 from .serializers import RegisterSerializer, ProfileSerializer
+from .throttles import LoginRateThrottle, RegisterRateThrottle
+
+
+EMAIL_UNIQUE_INDEX_NAME = "accounts_user_email_ci_uniq"
+
+
+def _is_email_unique_violation(error):
+    cause = error
+    while cause is not None:
+        diagnostic = getattr(cause, "diag", None)
+        if getattr(diagnostic, "constraint_name", None) == EMAIL_UNIQUE_INDEX_NAME:
+            return True
+        cause = getattr(cause, "__cause__", None)
+    return False
 
 
 def get_or_create_user_profile(user):
@@ -136,12 +150,21 @@ class ProfileAPIView(APIView):
 
 class RegisterAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [RegisterRateThrottle]
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        user = serializer.save()
+        try:
+            user = serializer.save()
+        except IntegrityError as error:
+            if not _is_email_unique_violation(error):
+                raise
+            return Response(
+                {"email": ["Користувач із такою електронною поштою вже існує."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         return Response(
             {
@@ -154,6 +177,7 @@ class RegisterAPIView(APIView):
 
 class LoginAPIView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
 
     def post(self, request):
         email = request.data.get("email")

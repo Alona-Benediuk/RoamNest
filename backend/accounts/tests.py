@@ -1,9 +1,19 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib import admin
 from django.contrib.auth.models import Permission, User
-from django.test import RequestFactory, TestCase
+from django.core.cache import cache
+from django.db import (
+    IntegrityError,
+    close_old_connections,
+    connection,
+    connections,
+)
+from django.test import RequestFactory, TestCase, TransactionTestCase
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -11,7 +21,163 @@ from rest_framework.test import APIClient
 from bookings.models import Booking
 from payments.models import Payment
 
+from .admin import AdminUserChangeForm, AdminUserCreationForm
 from .models import Profile
+from .serializers import RegisterSerializer
+
+
+class AuthenticationThrottleTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def test_login_is_limited_to_ten_requests_per_minute_per_ip(self):
+        for _ in range(10):
+            response = self.client.post(reverse("login"), {}, format="json")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        response = self.client.post(reverse("login"), {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_register_is_limited_to_five_requests_per_minute_per_ip(self):
+        for _ in range(5):
+            response = self.client.post(
+                reverse("register"), {}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        response = self.client.post(reverse("register"), {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_auth_throttles_do_not_limit_other_endpoints(self):
+        for _ in range(11):
+            self.client.post(reverse("login"), {}, format="json")
+        for _ in range(6):
+            self.client.post(reverse("register"), {}, format="json")
+
+        user = User.objects.create_user(
+            username="unthrottled_user",
+            email="unthrottled@example.com",
+            password="safe-password",
+        )
+        Profile.objects.create(user=user)
+        self.client.force_authenticate(user)
+
+        response = self.client.get(reverse("me"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+
+class RegisterEmailUniquenessAPITests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.payload = {
+            "first_name": "Test",
+            "last_name": "Guest",
+            "email": "unique-email@example.com",
+            "password": "StrongPass123!Register",
+            "password_confirm": "StrongPass123!Register",
+            "role": Profile.Role.USER,
+        }
+
+    def test_existing_email_returns_bad_request(self):
+        User.objects.create_user(
+            username="existing_email_user",
+            email=self.payload["email"],
+            password="safe-password",
+        )
+
+        response = self.client.post(
+            reverse("register"), self.payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("email", response.data)
+
+    def test_email_duplicate_with_different_case_returns_bad_request(self):
+        User.objects.create_user(
+            username="mixed_case_email_user",
+            email=self.payload["email"].upper(),
+            password="safe-password",
+        )
+
+        response = self.client.post(
+            reverse("register"), self.payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("email", response.data)
+
+    def test_unrelated_integrity_error_is_not_converted_to_email_error(self):
+        with patch(
+            "accounts.serializers.User.objects.create_user",
+            side_effect=IntegrityError("unrelated database constraint"),
+        ):
+            with self.assertRaises(IntegrityError):
+                self.client.post(
+                    reverse("register"), self.payload, format="json"
+                )
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "The email concurrency constraint test requires PostgreSQL.",
+)
+class ConcurrentRegisterEmailUniquenessTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        cache.clear()
+
+    def test_concurrent_duplicate_email_returns_one_201_and_one_400(self):
+        validation_barrier = Barrier(2)
+        original_validate_email = RegisterSerializer.validate_email
+
+        def synchronized_validate_email(serializer, value):
+            normalized_email = original_validate_email(serializer, value)
+            validation_barrier.wait(timeout=10)
+            return normalized_email
+
+        def register_user(index):
+            close_old_connections()
+            try:
+                client = APIClient()
+                response = client.post(
+                    reverse("register"),
+                    {
+                        "username": f"concurrent_email_user_{index}",
+                        "first_name": "Alex",
+                        "last_name": "Guest",
+                        "email": "concurrent-email@example.com",
+                        "password": "N8!violet-Tower-923",
+                        "password_confirm": "N8!violet-Tower-923",
+                        "role": Profile.Role.USER,
+                    },
+                    format="json",
+                )
+                return response.status_code
+            finally:
+                connections.close_all()
+
+        with patch.object(
+            RegisterSerializer,
+            "validate_email",
+            synchronized_validate_email,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                statuses = list(executor.map(register_user, (1, 2)))
+
+        self.assertCountEqual(
+            statuses,
+            [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST],
+        )
+        self.assertEqual(
+            User.objects.filter(email__iexact="concurrent-email@example.com").count(),
+            1,
+        )
 
 
 class MissingUserProfileAPITests(TestCase):
@@ -105,6 +271,7 @@ class AdminSiteRolePermissionTests(TestCase):
     def make_user(self, username, role, *, is_staff):
         user = User.objects.create_user(
             username=username,
+            email=f"{username}@example.com",
             password="safe-password",
             is_staff=is_staff,
         )
@@ -175,10 +342,62 @@ class AdminSiteRolePermissionTests(TestCase):
         self.assertTrue(admin.site.has_permission(self.make_request(user)))
 
 
+class AdminUserEmailValidationTests(TestCase):
+    def test_user_creation_form_requires_email(self):
+        form = AdminUserCreationForm(
+            data={
+                "username": "admin_empty_email",
+                "email": "",
+                "password1": "StrongPass123!Admin",
+                "password2": "StrongPass123!Admin",
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("email", form.errors)
+
+    def test_user_creation_form_rejects_case_insensitive_duplicate_email(self):
+        User.objects.create_user(
+            username="admin_existing_email",
+            email="Existing.Admin@example.com",
+            password="safe-password",
+        )
+        form = AdminUserCreationForm(
+            data={
+                "username": "admin_duplicate_email",
+                "email": "existing.admin@EXAMPLE.com",
+                "password1": "StrongPass123!Admin",
+                "password2": "StrongPass123!Admin",
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("email", form.errors)
+
+    def test_user_change_form_allows_keeping_own_email(self):
+        user = User.objects.create_user(
+            username="admin_edit_email",
+            email="admin.edit@example.com",
+            password="safe-password",
+        )
+        form = AdminUserChangeForm(
+            instance=user,
+            data={
+                "username": user.username,
+                "email": user.email,
+                "date_joined": user.date_joined,
+            },
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["email"], user.email)
+
+
 class AdminRoleStaffSynchronizationTests(TestCase):
     def setUp(self):
         self.admin_user = User.objects.create_user(
             username="role_admin",
+            email="role-admin@example.com",
             password="safe-password",
             is_staff=True,
         )
@@ -188,6 +407,7 @@ class AdminRoleStaffSynchronizationTests(TestCase):
         )
         self.target_user = User.objects.create_user(
             username="role_target",
+            email="role-target@example.com",
             password="safe-password",
         )
         self.target_profile = Profile.objects.create(
