@@ -25,11 +25,13 @@ class PaymentMethodDeleteAPITests(APITestCase):
     def setUp(self):
         self.guest = User.objects.create_user(
             username="delete_card_guest",
+            email="delete_card_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
         self.owner = User.objects.create_user(
             username="delete_card_owner",
+            email="delete_card_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -252,7 +254,10 @@ class PaymentMethodDeleteAPITests(APITestCase):
         )
 
     def test_cannot_delete_another_users_card(self):
-        other_user = User.objects.create_user(username="another_card_owner")
+        other_user = User.objects.create_user(
+            username="another_card_owner",
+            email="another_card_owner@example.com",
+        )
         Profile.objects.create(user=other_user, role=Profile.Role.USER)
         card = self.add_card(user=other_user)
 
@@ -279,10 +284,14 @@ class ConcurrentPaymentMethodDefaultTests(TransactionTestCase):
     reset_sequences = True
 
     def setUp(self):
-        self.guest = User.objects.create_user(username="parallel_guest")
+        self.guest = User.objects.create_user(
+            username="parallel_guest",
+            email="parallel_guest@example.com",
+        )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
         self.other_guest = User.objects.create_user(
-            username="parallel_other_guest"
+            username="parallel_other_guest",
+            email="parallel_other_guest@example.com",
         )
         Profile.objects.create(
             user=self.other_guest,
@@ -415,12 +424,14 @@ class ProcessBookingPaymentTests(TestCase):
     def setUp(self):
         self.guest = User.objects.create_user(
             username="guest",
+            email="payment_guest@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
 
         self.owner = User.objects.create_user(
             username="owner",
+            email="payment_owner@example.com",
             password="safe-password",
         )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
@@ -611,19 +622,27 @@ class ProcessBookingPaymentTests(TestCase):
 
 class BookingFinanceAccessAPITests(APITestCase):
     def setUp(self):
-        self.guest = User.objects.create_user(username="finance_guest")
+        self.guest = User.objects.create_user(
+            username="finance_guest",
+            email="finance_guest@example.com",
+        )
         Profile.objects.create(user=self.guest, role=Profile.Role.USER)
         self.other_guest = User.objects.create_user(
-            username="finance_other_guest"
+            username="finance_other_guest",
+            email="finance_other_guest@example.com",
         )
         Profile.objects.create(
             user=self.other_guest,
             role=Profile.Role.USER,
         )
-        self.owner = User.objects.create_user(username="finance_owner")
+        self.owner = User.objects.create_user(
+            username="finance_owner",
+            email="finance_owner@example.com",
+        )
         Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
         self.other_owner = User.objects.create_user(
-            username="finance_other_owner"
+            username="finance_other_owner",
+            email="finance_other_owner@example.com",
         )
         Profile.objects.create(
             user=self.other_owner,

@@ -19,16 +19,24 @@ class ReviewAPITests(APITestCase):
     def setUp(self):
         user_model = get_user_model()
         self.user = user_model.objects.create_user(
-            username="guest", password="password"
+            username="guest",
+            email="review_guest@example.com",
+            password="password",
         )
         self.other_user = user_model.objects.create_user(
-            username="other", password="password"
+            username="other",
+            email="review_other@example.com",
+            password="password",
         )
         self.owner = user_model.objects.create_user(
-            username="owner", password="password"
+            username="owner",
+            email="review_owner@example.com",
+            password="password",
         )
         self.admin = user_model.objects.create_user(
-            username="admin", password="password"
+            username="admin",
+            email="review_admin@example.com",
+            password="password",
         )
         Profile.objects.create(user=self.user, role=Profile.Role.USER)
         Profile.objects.create(user=self.other_user, role=Profile.Role.USER)

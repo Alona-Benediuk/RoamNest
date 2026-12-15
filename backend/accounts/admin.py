@@ -2,12 +2,46 @@
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin
+from django import forms
+from django.core.exceptions import ValidationError
 
 from .admin_access import sync_admin_staff_flag
 from .models import Profile
 
 
 User = get_user_model()
+
+
+class UserEmailValidationMixin:
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip()
+        matching_users = User.objects.filter(email__iexact=email)
+
+        if self.instance.pk:
+            matching_users = matching_users.exclude(pk=self.instance.pk)
+
+        if matching_users.exists():
+            raise ValidationError(
+                "Користувач із такою електронною поштою вже існує."
+            )
+
+        return email
+
+
+class AdminUserCreationForm(UserEmailValidationMixin, UserAdmin.add_form):
+    email = forms.EmailField(required=True)
+
+    class Meta(UserAdmin.add_form.Meta):
+        model = User
+        fields = ("username", "email")
+
+
+class AdminUserChangeForm(UserEmailValidationMixin, UserAdmin.form):
+    email = forms.EmailField(required=True)
+
+    class Meta(UserAdmin.form.Meta):
+        model = User
+        fields = "__all__"
 
 
 class ProfileInline(admin.StackedInline):
@@ -56,6 +90,17 @@ class ProfileRoleFilter(admin.SimpleListFilter):
 
 class CustomUserAdmin(UserAdmin):
     inlines = (ProfileInline,)
+    add_form = AdminUserCreationForm
+    form = AdminUserChangeForm
+    add_fieldsets = (
+        (
+            None,
+            {
+                "classes": ("wide",),
+                "fields": ("username", "email", "password1", "password2"),
+            },
+        ),
+    )
 
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)
@@ -100,6 +145,9 @@ class CustomUserAdmin(UserAdmin):
             return "—"
 
     def get_fieldsets(self, request, obj=None):
+        if obj is None:
+            return self.add_fieldsets
+
         if request.user.is_superuser:
             return super().get_fieldsets(request, obj)
 
