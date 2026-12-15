@@ -3,10 +3,11 @@ from django.contrib import admin
 from django import forms
 from types import SimpleNamespace
 
-from properties.models import RentalUnit
+from properties.models import Property, RentalUnit
 
 from .capacity import (
     active_booking_capacity,
+    lock_property_booking_capacity,
     maximum_active_booking_occupancy,
 )
 from .models import Booking
@@ -140,6 +141,17 @@ class BookingAdmin(admin.ModelAdmin):
                 self.add_error("rental_unit", "Rental unit no longer exists.")
                 return cleaned_data
 
+            property_ids = sorted({
+                locked_unit.property_id,
+                *(
+                    [locked_units[old_rental_unit_id].property_id]
+                    if old_rental_unit_id in locked_units
+                    else []
+                ),
+            })
+            for property_id in property_ids:
+                lock_property_booking_capacity(property_id)
+
             current_booking = None
             if self.instance.pk:
                 current_booking = (
@@ -164,6 +176,30 @@ class BookingAdmin(admin.ModelAdmin):
 
             if not new_is_active or (old_is_active and not occupancy_changed):
                 return cleaned_data
+
+            if locked_unit.property.property_type in (
+                Property.PropertyType.APARTMENT,
+                Property.PropertyType.HOUSE,
+            ):
+                overlapping_property_bookings = Booking.objects.filter(
+                    rental_unit__property_id=locked_unit.property_id,
+                    status__in=active_statuses,
+                    check_in__lt=cleaned_data["check_out"],
+                    check_out__gt=cleaned_data["check_in"],
+                )
+                if self.instance.pk:
+                    overlapping_property_bookings = (
+                        overlapping_property_bookings.exclude(
+                            pk=self.instance.pk
+                        )
+                    )
+                if overlapping_property_bookings.exists():
+                    self.add_error(
+                        "check_in",
+                        "This property already has an active booking for "
+                        "overlapping dates.",
+                    )
+                    return cleaned_data
 
             proposed_booking = SimpleNamespace(
                 check_in=cleaned_data["check_in"],

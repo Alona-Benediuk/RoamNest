@@ -9,6 +9,7 @@ from rest_framework import status
 
 from .models import Booking
 from .serializers import BookingSerializer
+from .capacity import lock_property_booking_capacity
 from properties.models import RentalUnit
 from payments.services import (
     process_booking_payment,
@@ -164,6 +165,10 @@ class BookingListAPIView(APIView):
                     {"detail": "Rental unit not found."},
                     status=status.HTTP_404_NOT_FOUND,
                 )
+
+            # Advisory locking avoids taking a Property row lock, which could
+            # invert the Property -> RentalUnit order used by admin inlines.
+            lock_property_booking_capacity(rental_unit.property_id)
 
             serializer = BookingSerializer(data=request.data)
 

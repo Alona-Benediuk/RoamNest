@@ -352,6 +352,42 @@ class RentalUnitWriteSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        property_obj = (
+            self.instance.property
+            if self.instance is not None
+            else self.context.get("property_obj")
+        )
+        wants_published = attrs.get(
+            "is_published",
+            self.instance.is_published if self.instance is not None else False,
+        )
+        publication_requested = (
+            wants_published
+            and (
+                self.instance is None
+                or not self.instance.is_published
+                or attrs.get("is_published") is True
+            )
+        )
+        if (
+            property_obj is not None
+            and property_obj.property_type in (
+                Property.PropertyType.APARTMENT,
+                Property.PropertyType.HOUSE,
+            )
+            and publication_requested
+        ):
+            published_units = property_obj.rental_units.filter(is_published=True)
+            if self.instance is not None:
+                published_units = published_units.exclude(pk=self.instance.pk)
+            if published_units.exists():
+                raise serializers.ValidationError({
+                    "is_published": (
+                        "APARTMENT and HOUSE properties may have only one "
+                        "published rental unit."
+                    )
+                })
+
         if self.instance is None or "rooms_count" not in attrs:
             return attrs
 

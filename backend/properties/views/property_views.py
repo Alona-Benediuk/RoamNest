@@ -1,5 +1,6 @@
 ﻿from datetime import date
 from decimal import Decimal, InvalidOperation
+from django.db import transaction
 
 from django.db.models import (
     Exists,
@@ -11,7 +12,9 @@ from django.db.models import (
 from django.utils import timezone
 
 from bookings.models import Booking
+from bookings.capacity import lock_property_booking_capacity
 from bookings.availability import maximum_simultaneous_occupancy
+from ..locking import lock_property_rental_unit_publication
 
 from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -155,21 +158,24 @@ class PropertyCreateSerializer(serializers.ModelSerializer):
         categories = validated_data.pop("categories", None)
 
         new_property_type = validated_data.get("property_type")
-        if (
-            new_property_type
-            in (
+        if new_property_type and new_property_type != instance.property_type:
+            if Booking.objects.filter(
+                rental_unit__property=instance,
+                status__in=[Booking.Status.PENDING, Booking.Status.CONFIRMED],
+            ).exists():
+                raise serializers.ValidationError({
+                    "property_type": "Cannot change property type while active bookings exist."
+                })
+            if new_property_type in (
                 Property.PropertyType.APARTMENT,
                 Property.PropertyType.HOUSE,
-            )
-            and new_property_type != instance.property_type
-            and instance.rental_units.exists()
-        ):
-            raise serializers.ValidationError({
-                "property_type": (
-                    "Cannot change property type to APARTMENT or HOUSE "
-                    "while rental units exist."
-                )
-            })
+            ) and instance.rental_units.filter(is_published=True).count() > 1:
+                raise serializers.ValidationError({
+                    "property_type": (
+                        "APARTMENT and HOUSE properties may have only one "
+                        "published rental unit."
+                    )
+                })
 
         latitude = validated_data.pop("latitude", None)
         longitude = validated_data.pop("longitude", None)
@@ -313,9 +319,22 @@ def _filter_available_rental_units(
         check_in__lt=check_out,
         check_out__gt=check_in,
     )
+    overlapping_property_bookings = Booking.objects.filter(
+        rental_unit__property_id=OuterRef("property_id"),
+        status__in=[
+            Booking.Status.PENDING,
+            Booking.Status.CONFIRMED,
+        ],
+        check_in__lt=check_out,
+        check_out__gt=check_in,
+    )
 
     hotel = Property.PropertyType.HOTEL
     hostel = Property.PropertyType.HOSTEL
+    whole_property_types = [
+        Property.PropertyType.APARTMENT,
+        Property.PropertyType.HOUSE,
+    ]
 
     # Score all capacity-based rental units in one booking query, then keep
     # the ORM queryset for the remaining filters, ordering and prefetching.
@@ -358,15 +377,26 @@ def _filter_available_rental_units(
         if is_available:
             available_capacity_ids.append(unit_id)
 
-    # Keep the existing no-overlap rule for every other property type.
+    # Apartments and houses represent one whole property even if historical
+    # or unpublished rental units have separate booking rows.
+    available_whole_properties = rental_unit_query.filter(
+        property__property_type__in=whole_property_types,
+    ).annotate(
+        has_overlapping_property_bookings=Exists(
+            overlapping_property_bookings
+        ),
+    ).filter(has_overlapping_property_bookings=False)
+
+    # Keep the existing per-unit no-overlap rule for ROOM and VILLA.
     non_capacity_units = rental_unit_query.annotate(
         has_overlapping_bookings=Exists(overlapping_bookings),
     ).filter(
-        ~Q(property__property_type__in=[hotel, hostel]),
+        ~Q(property__property_type__in=[hotel, hostel, *whole_property_types]),
         has_overlapping_bookings=False,
     )
     return rental_unit_query.filter(
         Q(pk__in=available_capacity_ids)
+        | Q(pk__in=available_whole_properties.values("pk"))
         | Q(pk__in=non_capacity_units.values("pk"))
     )
 
@@ -660,13 +690,20 @@ class PropertyDetailAPIView(APIView):
         return Response(PropertyListSerializer(property_obj).data)
 
 
+    @transaction.atomic
     def patch(self, request, pk):
         error = _check_owner(request)
         if error:
             return error
 
+        if request.data.get("property_type") in (
+            Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+        ):
+            lock_property_rental_unit_publication(pk)
+
         try:
-            property_obj = Property.objects.get(pk=pk)
+            property_obj = Property.objects.select_for_update().get(pk=pk)
         except Property.DoesNotExist:
             return Response(
                 {"detail": "Property not found."},
@@ -678,6 +715,9 @@ class PropertyDetailAPIView(APIView):
                 {"detail": "You can only update your own properties."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        if "property_type" in request.data:
+            lock_property_booking_capacity(property_obj.pk)
 
         serializer = PropertyCreateSerializer(
             property_obj,

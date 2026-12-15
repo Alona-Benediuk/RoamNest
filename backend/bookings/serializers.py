@@ -67,22 +67,32 @@ class BookingSerializer(serializers.ModelSerializer):
         guests,
         exclude_booking_id=None,
     ):
-        overlapping_bookings = Booking.objects.filter(
-            rental_unit=rental_unit,
-            check_in__lt=check_out,
-            check_out__gt=check_in,
-            status__in=[
-                Booking.Status.PENDING,
-                Booking.Status.CONFIRMED,
-            ],
-        )
+        property_type = rental_unit.property.property_type
+        if property_type in ("APARTMENT", "HOUSE"):
+            overlapping_bookings = Booking.objects.filter(
+                rental_unit__property_id=rental_unit.property_id,
+                check_in__lt=check_out,
+                check_out__gt=check_in,
+                status__in=[
+                    Booking.Status.PENDING,
+                    Booking.Status.CONFIRMED,
+                ],
+            )
+        else:
+            overlapping_bookings = Booking.objects.filter(
+                rental_unit=rental_unit,
+                check_in__lt=check_out,
+                check_out__gt=check_in,
+                status__in=[
+                    Booking.Status.PENDING,
+                    Booking.Status.CONFIRMED,
+                ],
+            )
 
         if exclude_booking_id:
             overlapping_bookings = overlapping_bookings.exclude(
                 pk=exclude_booking_id
             )
-
-        property_type = rental_unit.property.property_type
 
         # HOTEL: одне бронювання займає одну кімнату.
         if property_type == "HOTEL":

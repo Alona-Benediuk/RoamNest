@@ -1,3 +1,6 @@
+from django.db import connection
+from django.db.utils import NotSupportedError
+
 from .availability import maximum_simultaneous_occupancy
 from .models import Booking
 
@@ -6,6 +9,21 @@ ACTIVE_BOOKING_STATUSES = [
     Booking.Status.PENDING,
     Booking.Status.CONFIRMED,
 ]
+
+
+def lock_property_booking_capacity(property_id):
+    """Serialize whole-property booking checks for one Property."""
+    if connection.vendor != "postgresql":
+        raise NotSupportedError(
+            "Property booking-capacity locks require PostgreSQL."
+        )
+
+    lock_key = f"roamnest:booking-property:{property_id}"
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            [lock_key],
+        )
 
 
 def _one_room(_booking):
