@@ -1,3 +1,320 @@
-from django.test import TestCase
+from datetime import date, timedelta
+from unittest.mock import patch
 
-# Create your tests here.
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from django.utils import timezone
+from rest_framework.test import APITestCase
+
+from accounts.models import Profile
+from bookings.models import Booking
+from properties.models import Property, RentalUnit
+from reviews.models import Review, ReviewImage
+from reviews.storage import StorageError
+
+
+@override_settings(REVIEWS_STORAGE_BUCKET_NAME="reviews")
+class ReviewAPITests(APITestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="guest", password="password"
+        )
+        self.other_user = user_model.objects.create_user(
+            username="other", password="password"
+        )
+        self.owner = user_model.objects.create_user(
+            username="owner", password="password"
+        )
+        self.admin = user_model.objects.create_user(
+            username="admin", password="password"
+        )
+        Profile.objects.create(user=self.user, role=Profile.Role.USER)
+        Profile.objects.create(user=self.other_user, role=Profile.Role.USER)
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Test stay",
+            description="Description",
+            property_type=Property.PropertyType.HOTEL,
+            address="1 Main Street",
+            city="Kyiv",
+        )
+        self.unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Room",
+            room_type="private",
+            price_per_night="100.00",
+            max_guests=2,
+        )
+        self.booking = self.make_booking(self.user)
+
+    def make_booking(self, user, status=Booking.Status.COMPLETED):
+        return Booking.objects.create(
+            user=user,
+            rental_unit=self.unit,
+            check_in=date.today() - timedelta(days=5),
+            check_out=date.today() - timedelta(days=3),
+            guests=1,
+            contact_name="Guest",
+            contact_phone="+380000000000",
+            contact_email="guest@example.com",
+            price_per_night="100.00",
+            total_price="200.00",
+            status=status,
+        )
+
+    def review_payload(self, booking=None, **overrides):
+        data = {
+            "booking": booking or self.booking.pk,
+            "overall_rating": 8,
+            "cleanliness": 8,
+            "location": 8,
+            "amenities": 8,
+            "comment": "A good stay",
+        }
+        data.update(overrides)
+        return data
+
+    def create_review(self, booking=None, status=Review.Status.PENDING):
+        return Review.objects.create(
+            booking=booking or self.booking,
+            overall_rating=8,
+            cleanliness=7,
+            location=9,
+            amenities=8,
+            comment="Review text",
+            status=status,
+        )
+
+    def test_create_requires_authentication_and_completed_booking_owner(self):
+        response = self.client.post(
+            "/api/reviews/create/", self.review_payload(), format="json"
+        )
+        self.assertEqual(response.status_code, 401)
+
+        self.client.force_authenticate(self.other_user)
+        response = self.client.post(
+            "/api/reviews/create/", self.review_payload(), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+        pending_booking = self.make_booking(
+            self.user, status=Booking.Status.CONFIRMED
+        )
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            "/api/reviews/create/",
+            self.review_payload(booking=pending_booking.pk),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_any_authenticated_role_can_create_as_current_implementation(self):
+        owner_booking = self.make_booking(self.owner)
+        self.client.force_authenticate(self.owner)
+        response = self.client.post(
+            "/api/reviews/create/",
+            self.review_payload(booking=owner_booking.pk),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], Review.Status.PENDING)
+        self.assertIsNone(response.data["published_at"])
+
+    def test_second_review_for_same_booking_is_rejected(self):
+        self.create_review()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            "/api/reviews/create/", self.review_payload(), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_rating_values_are_limited_to_one_through_ten(self):
+        self.client.force_authenticate(self.user)
+        for field, value in (("overall_rating", 0), ("cleanliness", 11)):
+            payload = self.review_payload(**{field: value})
+            response = self.client.post(
+                "/api/reviews/create/", payload, format="json"
+            )
+            self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/reviews/create/",
+            self.review_payload(
+                overall_rating=1, cleanliness=10, location=1, amenities=10
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+
+    def test_moderation_requires_admin_and_sets_status_and_publication_date(self):
+        review = self.create_review()
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/moderate/",
+            {"status": "APPROVED"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/moderate/",
+            {"status": "APPROVED"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        review.refresh_from_db()
+        self.assertEqual(review.status, Review.Status.APPROVED)
+        self.assertIsNotNone(review.published_at)
+
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/moderate/",
+            {"status": "REJECTED"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        review.refresh_from_db()
+        self.assertEqual(review.status, Review.Status.REJECTED)
+        self.assertIsNone(review.published_at)
+
+    def test_invalid_moderation_status_is_rejected(self):
+        review = self.create_review()
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/moderate/",
+            {"status": "PENDING"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_public_list_and_detail_only_expose_approved_reviews(self):
+        pending = self.create_review()
+        approved_booking = self.make_booking(self.other_user)
+        approved = self.create_review(approved_booking, Review.Status.APPROVED)
+        rejected_booking = self.make_booking(self.other_user)
+        rejected = self.create_review(rejected_booking, Review.Status.REJECTED)
+
+        response = self.client.get("/api/reviews/")
+        self.assertEqual(response.status_code, 200)
+        ids = {item["id"] for item in response.data}
+        self.assertEqual(ids, {approved.pk})
+        self.assertEqual(self.client.get(f"/api/reviews/{pending.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/reviews/{rejected.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/reviews/{approved.pk}/").status_code, 200)
+
+    def test_my_reviews_returns_all_own_moderation_statuses_only(self):
+        self.create_review()
+        approved_booking = self.make_booking(self.user)
+        self.create_review(approved_booking, Review.Status.APPROVED)
+        other_booking = self.make_booking(self.other_user)
+        self.create_review(other_booking)
+
+        self.client.force_authenticate(self.user)
+        response = self.client.get("/api/reviews/my/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 2)
+        self.assertEqual(
+            {item["status"] for item in response.data},
+            {Review.Status.PENDING, Review.Status.APPROVED},
+        )
+
+    def test_edit_and_delete_require_owner_and_published_within_48_hours(self):
+        review = self.create_review(status=Review.Status.APPROVED)
+        review.published_at = timezone.now()
+        review.save(update_fields=["published_at"])
+
+        self.client.force_authenticate(self.other_user)
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/", {"comment": "Changed"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/", {"comment": "Changed"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        review.refresh_from_db()
+        self.assertEqual(review.comment, "Changed")
+
+        response = self.client.delete(f"/api/reviews/{review.pk}/")
+        self.assertEqual(response.status_code, 204)
+
+    def test_pending_review_cannot_be_edited_under_current_publication_rule(self):
+        review = self.create_review()
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(
+            f"/api/reviews/{review.pk}/", {"comment": "Changed"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_upload_rejects_more_than_five_images(self):
+        self.client.force_authenticate(self.user)
+        payload = self.review_payload()
+        payload["images"] = [
+            SimpleUploadedFile(f"{index}.jpg", b"image", content_type="image/jpeg")
+            for index in range(6)
+        ]
+        response = self.client.post(
+            "/api/reviews/create/", payload, format="multipart"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Review.objects.filter(booking=self.booking).exists())
+
+    def test_upload_rejects_unsupported_format_and_oversized_file(self):
+        self.client.force_authenticate(self.user)
+        payload = self.review_payload()
+        payload["images"] = [
+            SimpleUploadedFile("image.gif", b"x", content_type="image/gif")
+        ]
+        response = self.client.post(
+            "/api/reviews/create/", payload, format="multipart"
+        )
+        self.assertEqual(response.status_code, 400)
+
+        payload["images"] = [
+            SimpleUploadedFile(
+                "image.jpg",
+                b"x" * (5 * 1024 * 1024 + 1),
+                content_type="image/jpeg",
+            )
+        ]
+        response = self.client.post(
+            "/api/reviews/create/", payload, format="multipart"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    @patch(
+        "reviews.storage.upload_file",
+        side_effect=StorageError("storage down"),
+    )
+    def test_storage_upload_error_does_not_persist_review(self, upload_mock):
+        self.client.force_authenticate(self.user)
+        payload = self.review_payload()
+        payload["images"] = [
+            SimpleUploadedFile("image.jpg", b"image", content_type="image/jpeg")
+        ]
+        response = self.client.post(
+            "/api/reviews/create/", payload, format="multipart"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Review.objects.filter(booking=self.booking).exists())
+        upload_mock.assert_called_once()
+
+    @patch(
+        "reviews.storage.delete_file",
+        side_effect=StorageError("storage down"),
+    )
+    def test_storage_delete_error_prevents_review_deletion(self, delete_mock):
+        review = self.create_review(status=Review.Status.APPROVED)
+        review.published_at = timezone.now()
+        review.save(update_fields=["published_at"])
+        ReviewImage.objects.create(review=review, image_key="reviews/photo.jpg")
+        self.client.force_authenticate(self.user)
+        response = self.client.delete(f"/api/reviews/{review.pk}/")
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(Review.objects.filter(pk=review.pk).exists())
+        delete_mock.assert_called_once()
