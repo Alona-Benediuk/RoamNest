@@ -244,6 +244,31 @@ class ReviewAPITests(APITestCase):
         )
         self.assertNotIn(second_review.pk, {item["id"] for item in response.data})
 
+    def test_public_list_rejects_invalid_property_filter(self):
+        for property_id in ("", "abc", "-1", "0", "1.5"):
+            with self.subTest(property_id=property_id):
+                response = self.client.get(
+                    "/api/reviews/",
+                    {"property": property_id},
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("property", response.data)
+
+    def test_public_list_returns_empty_for_unknown_positive_property_id(self):
+        self.create_review(status=Review.Status.APPROVED)
+        max_property_id = Property.objects.order_by("-pk").values_list(
+            "pk", flat=True
+        ).first()
+
+        response = self.client.get(
+            "/api/reviews/",
+            {"property": str(max_property_id + 1)},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [])
+
     def test_public_list_without_property_returns_all_approved_reviews(self):
         first_review = self.create_review(
             self.make_booking(self.user), Review.Status.APPROVED

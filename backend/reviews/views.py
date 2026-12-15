@@ -90,7 +90,19 @@ class ReviewListAPIView(generics.ListAPIView):
         ).prefetch_related("images")
 
         property_id = self.request.query_params.get("property")
-        if property_id:
+        if property_id is not None:
+            try:
+                property_id = int(property_id)
+            except (TypeError, ValueError):
+                raise ValidationError({
+                    "property": "Property must be a positive integer ID."
+                })
+
+            if property_id < 1:
+                raise ValidationError({
+                    "property": "Property must be a positive integer ID."
+                })
+
             queryset = queryset.filter(
                 booking__rental_unit__property_id=property_id
             )
