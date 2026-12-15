@@ -10,6 +10,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection, transaction
+from django.forms.models import inlineformset_factory
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -27,6 +28,7 @@ from properties.models import (
     PropertyPolicy,
     RentalUnit,
 )
+from properties.admin import RentalUnitAdminForm, RentalUnitInlineFormSet
 from properties.geocoding import AddressNotFoundError, GeocodingServiceError
 from properties.storage import StorageError
 
@@ -282,8 +284,8 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
         for property_type, expected_status in (
             (Property.PropertyType.HOTEL, status.HTTP_201_CREATED),
             (Property.PropertyType.HOSTEL, status.HTTP_201_CREATED),
-            (Property.PropertyType.APARTMENT, status.HTTP_400_BAD_REQUEST),
-            (Property.PropertyType.HOUSE, status.HTTP_400_BAD_REQUEST),
+            (Property.PropertyType.APARTMENT, status.HTTP_201_CREATED),
+            (Property.PropertyType.HOUSE, status.HTTP_201_CREATED),
         ):
             with self.subTest(property_type=property_type):
                 property_obj = self.make_property(
@@ -303,7 +305,7 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
                     1 if expected_status == status.HTTP_201_CREATED else 0,
                 )
 
-    def test_property_type_cannot_change_to_apartment_or_house_with_units(self):
+    def test_property_type_can_change_when_units_are_unpublished(self):
         property_obj = self.make_property(
             "Existing rental unit stay",
             Property.PropertyType.HOTEL,
@@ -321,12 +323,11 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
                     format="json",
                 )
 
-                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-                self.assertIn("property_type", response.data)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
                 property_obj.refresh_from_db()
                 self.assertEqual(
                     property_obj.property_type,
-                    Property.PropertyType.HOTEL,
+                    property_type,
                 )
 
     def test_property_type_can_change_to_apartment_or_house_without_units(self):
@@ -366,6 +367,127 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
             Property.PropertyType.HOUSE,
         )
 
+    def test_apartment_and_house_allow_only_one_published_unit(self):
+        for property_type in (
+            Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+        ):
+            with self.subTest(property_type=property_type):
+                property_obj = self.make_property(
+                    f"Published {property_type}", property_type
+                )
+                property_obj.status = Property.Status.PUBLISHED
+                property_obj.save(update_fields=["status"])
+
+                first_response = self.client.post(
+                    reverse("property-room-list-create", args=[property_obj.pk]),
+                    {**self.room_payload(), "title": "First unit", "is_published": True},
+                    format="json",
+                )
+                second_response = self.client.post(
+                    reverse("property-room-list-create", args=[property_obj.pk]),
+                    {**self.room_payload(), "title": "Second unit"},
+                    format="json",
+                )
+                self.assertEqual(first_response.status_code, status.HTTP_201_CREATED)
+                self.assertEqual(second_response.status_code, status.HTTP_201_CREATED)
+
+                duplicate_publish_response = self.client.post(
+                    reverse("property-room-list-create", args=[property_obj.pk]),
+                    {
+                        **self.room_payload(),
+                        "title": "Duplicate published unit",
+                        "is_published": True,
+                    },
+                    format="json",
+                )
+                self.assertEqual(
+                    duplicate_publish_response.status_code,
+                    status.HTTP_400_BAD_REQUEST,
+                )
+
+                second_unit = RentalUnit.objects.get(
+                    property=property_obj,
+                    title="Second unit",
+                )
+                publish_response = self.client.patch(
+                    reverse("rental-unit-detail", args=[second_unit.pk]),
+                    {"is_published": True},
+                    format="json",
+                )
+                self.assertEqual(publish_response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("is_published", publish_response.data)
+                self.assertIn(
+                    "only one published rental unit",
+                    str(publish_response.data["is_published"]),
+                )
+                first_unit = RentalUnit.objects.get(
+                    property=property_obj,
+                    title="First unit",
+                )
+                first_unit.refresh_from_db()
+                second_unit.refresh_from_db()
+                self.assertTrue(first_unit.is_published)
+                self.assertFalse(second_unit.is_published)
+                self.assertEqual(
+                    property_obj.rental_units.filter(is_published=True).count(),
+                    1,
+                )
+
+    def test_type_change_rejected_when_multiple_units_are_published(self):
+        property_obj = self.make_property("Multi unit hotel", Property.PropertyType.HOTEL)
+        property_obj.status = Property.Status.PUBLISHED
+        property_obj.save(update_fields=["status"])
+        for title in ("First", "Second"):
+            RentalUnit.objects.create(
+                property=property_obj,
+                title=title,
+                room_type="ROOM",
+                price_per_night=Decimal("100.00"),
+                max_guests=2,
+                is_published=True,
+            )
+
+        response = self.client.patch(
+            reverse("property-detail", args=[property_obj.pk]),
+            {"property_type": Property.PropertyType.HOUSE},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        property_obj.refresh_from_db()
+        self.assertEqual(property_obj.property_type, Property.PropertyType.HOTEL)
+
+    def test_property_type_change_rejected_with_active_booking(self):
+        property_obj = self.make_property(
+            "Booked hotel", Property.PropertyType.HOTEL
+        )
+        unit = self.make_rental_unit(property_obj)
+        guest = User.objects.create_user(username="type_change_guest")
+        Booking.objects.create(
+            user=guest,
+            rental_unit=unit,
+            check_in=timezone.localdate() + timedelta(days=20),
+            check_out=timezone.localdate() + timedelta(days=22),
+            guests=1,
+            contact_name="Guest",
+            contact_phone="+380000000000",
+            contact_email="guest@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+
+        response = self.client.patch(
+            reverse("property-detail", args=[property_obj.pk]),
+            {"property_type": Property.PropertyType.APARTMENT},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        property_obj.refresh_from_db()
+        self.assertEqual(property_obj.property_type, Property.PropertyType.HOTEL)
+
     def test_other_owner_cannot_create_rental_unit(self):
         other_owner = User.objects.create_user(
             username="other_rental_unit_type_owner",
@@ -389,6 +511,182 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(other_property.rental_units.exists())
+
+
+class RentalUnitAdminPublicationTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="unit_admin_owner")
+        self.property = Property.objects.create(
+            owner=self.owner,
+            title="Admin apartment",
+            description="Admin publication test",
+            property_type=Property.PropertyType.APARTMENT,
+            address="15 Admin Street",
+            city="Kyiv",
+        )
+
+    def make_unit(self, title, published):
+        return RentalUnit.objects.create(
+            property=self.property,
+            title=title,
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=published,
+        )
+
+    def unit_form_data(self, title, is_published):
+        return {
+            "property": str(self.property.pk),
+            "title": title,
+            "description": "Admin unit",
+            "room_type": "WHOLE_PROPERTY",
+            "price_per_night": "100.00",
+            "max_guests": "2",
+            "bedrooms": "1",
+            "beds": "1",
+            "bathrooms": "1",
+            "rooms_count": "1",
+            "is_published": "on" if is_published else "",
+        }
+
+    def test_standalone_admin_rejects_second_published_unit_on_create(self):
+        self.make_unit("Published unit", True)
+        form = RentalUnitAdminForm(
+            data=self.unit_form_data("Second unit", True)
+        )
+
+        with transaction.atomic():
+            self.assertFalse(form.is_valid())
+
+        self.assertIn("is_published", form.errors)
+        self.assertIn("only one", str(form.errors["is_published"]))
+
+    def test_standalone_admin_rejects_republication(self):
+        self.make_unit("Published unit", True)
+        unit_to_republish = self.make_unit("Inactive unit", False)
+        form = RentalUnitAdminForm(
+            data=self.unit_form_data("Inactive unit", True),
+            instance=unit_to_republish,
+        )
+
+        with transaction.atomic():
+            self.assertFalse(form.is_valid())
+
+        self.assertIn("is_published", form.errors)
+
+    def test_property_inline_rejects_second_published_unit(self):
+        published_unit = self.make_unit("Published unit", True)
+        formset_class = inlineformset_factory(
+            Property,
+            RentalUnit,
+            formset=RentalUnitInlineFormSet,
+            fields=(
+                "title",
+                "description",
+                "room_type",
+                "price_per_night",
+                "max_guests",
+                "bedrooms",
+                "beds",
+                "bathrooms",
+                "rooms_count",
+                "is_published",
+            ),
+            extra=1,
+        )
+        prefix = "rental_units"
+        data = {
+            f"{prefix}-TOTAL_FORMS": "2",
+            f"{prefix}-INITIAL_FORMS": "1",
+            f"{prefix}-MIN_NUM_FORMS": "0",
+            f"{prefix}-MAX_NUM_FORMS": "1000",
+            f"{prefix}-0-id": str(published_unit.pk),
+            f"{prefix}-0-title": published_unit.title,
+            f"{prefix}-0-description": "",
+            f"{prefix}-0-room_type": published_unit.room_type,
+            f"{prefix}-0-price_per_night": "100.00",
+            f"{prefix}-0-max_guests": "2",
+            f"{prefix}-0-bedrooms": "1",
+            f"{prefix}-0-beds": "1",
+            f"{prefix}-0-bathrooms": "1",
+            f"{prefix}-0-rooms_count": "1",
+            f"{prefix}-0-is_published": "on",
+            f"{prefix}-1-title": "Inline second unit",
+            f"{prefix}-1-description": "Admin unit",
+            f"{prefix}-1-room_type": "WHOLE_PROPERTY",
+            f"{prefix}-1-price_per_night": "100.00",
+            f"{prefix}-1-max_guests": "2",
+            f"{prefix}-1-bedrooms": "1",
+            f"{prefix}-1-beds": "1",
+            f"{prefix}-1-bathrooms": "1",
+            f"{prefix}-1-rooms_count": "1",
+            f"{prefix}-1-is_published": "on",
+        }
+        formset = formset_class(
+            data=data,
+            instance=self.property,
+            queryset=self.property.rental_units.all(),
+        )
+
+        with transaction.atomic():
+            self.assertFalse(formset.is_valid())
+
+        self.assertIn("only one", str(formset.non_form_errors()))
+
+    def test_property_inline_rejects_republication(self):
+        published_unit = self.make_unit("Published unit", True)
+        inactive_unit = self.make_unit("Inactive unit", False)
+        formset_class = inlineformset_factory(
+            Property,
+            RentalUnit,
+            formset=RentalUnitInlineFormSet,
+            fields=(
+                "title",
+                "description",
+                "room_type",
+                "price_per_night",
+                "max_guests",
+                "bedrooms",
+                "beds",
+                "bathrooms",
+                "rooms_count",
+                "is_published",
+            ),
+            extra=0,
+        )
+        prefix = "rental_units"
+        data = {
+            f"{prefix}-TOTAL_FORMS": "2",
+            f"{prefix}-INITIAL_FORMS": "2",
+            f"{prefix}-MIN_NUM_FORMS": "0",
+            f"{prefix}-MAX_NUM_FORMS": "1000",
+        }
+        for index, unit in enumerate((published_unit, inactive_unit)):
+            data.update({
+                f"{prefix}-{index}-id": str(unit.pk),
+                f"{prefix}-{index}-title": unit.title,
+                f"{prefix}-{index}-description": unit.description,
+                f"{prefix}-{index}-room_type": unit.room_type,
+                f"{prefix}-{index}-price_per_night": str(unit.price_per_night),
+                f"{prefix}-{index}-max_guests": str(unit.max_guests),
+                f"{prefix}-{index}-bedrooms": str(unit.bedrooms),
+                f"{prefix}-{index}-beds": str(unit.beds),
+                f"{prefix}-{index}-bathrooms": str(unit.bathrooms),
+                f"{prefix}-{index}-rooms_count": str(unit.rooms_count),
+                f"{prefix}-{index}-is_published": "on",
+            })
+
+        formset = formset_class(
+            data=data,
+            instance=self.property,
+            queryset=self.property.rental_units.order_by("pk"),
+        )
+
+        with transaction.atomic():
+            self.assertFalse(formset.is_valid())
+
+        self.assertIn("only one", str(formset.non_form_errors()))
 
 
 class PropertyGeocodingFallbackAPITests(APITestCase):
@@ -888,6 +1186,37 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
 
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["id"], self.property.pk)
+
+    def test_apartment_search_excludes_property_with_overlap_on_other_unit(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        other_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second whole-property unit",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("110.00"),
+            max_guests=4,
+            is_published=True,
+        )
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+
+        overlapping_response = self.search(
+            self.start + timedelta(days=1),
+            self.start + timedelta(days=3),
+        )
+        adjacent_response = self.search(
+            self.start + timedelta(days=2),
+            self.start + timedelta(days=4),
+        )
+
+        self.assertEqual(overlapping_response.data, [])
+        self.assertEqual(
+            [row["id"] for row in adjacent_response.data],
+            [self.property.pk],
+        )
 
 
 class PropertyPolicyUpdateAPITests(APITestCase):

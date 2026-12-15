@@ -1,6 +1,8 @@
 ﻿
 from django.contrib import admin, messages
+from django import forms
 from django.db.models import Count
+from django.forms.models import BaseInlineFormSet
 from django.utils.html import format_html
 
 from .models import (
@@ -13,6 +15,7 @@ from .models import (
     PropertyPolicy,
     CheckoutInstruction,
 )
+from .locking import lock_property_rental_unit_publication
 
 
 # =====================================================
@@ -227,8 +230,64 @@ class RentalUnitPublishedFilter(admin.SimpleListFilter):
 # ВБУДОВАНІ ФОРМИ
 # =====================================================
 
+class RentalUnitInlineFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        if any(self.errors):
+            return
+
+        property_obj = self.instance
+        whole_property_types = (
+            Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+        )
+        if property_obj.property_type not in whole_property_types:
+            return
+
+        original_property_type = None
+        if property_obj.pk:
+            lock_property_rental_unit_publication(property_obj.pk)
+            original_property_type = Property.objects.filter(
+                pk=property_obj.pk
+            ).values_list("property_type", flat=True).first()
+
+        published_count = 0
+        publication_requested = False
+        for form in self.forms:
+            cleaned_data = getattr(form, "cleaned_data", None)
+            if not cleaned_data or cleaned_data.get("DELETE", False):
+                continue
+
+            is_published = cleaned_data.get(
+                "is_published",
+                getattr(form.instance, "is_published", False),
+            )
+            if not is_published:
+                continue
+
+            published_count += 1
+            if (
+                not form.instance.pk
+                or not form.initial.get("is_published", False)
+            ):
+                publication_requested = True
+
+        property_type_changed_to_whole_property = (
+            original_property_type is not None
+            and original_property_type not in whole_property_types
+        )
+        if published_count > 1 and (
+            publication_requested or property_type_changed_to_whole_property
+        ):
+            raise forms.ValidationError(
+                "APARTMENT and HOUSE properties may have only one "
+                "published rental unit."
+            )
+
+
 class RentalUnitInline(UkrainianAdminMixin, admin.TabularInline):
     model = RentalUnit
+    formset = RentalUnitInlineFormSet
     extra = 0
     show_change_link = True
 
@@ -647,8 +706,54 @@ class PropertyAdmin(UkrainianAdminMixin, admin.ModelAdmin):
 # ОДИНИЦІ РОЗМІЩЕННЯ
 # =====================================================
 
+class RentalUnitAdminForm(forms.ModelForm):
+    class Meta:
+        model = RentalUnit
+        fields = "__all__"
+
+    def clean(self):
+        cleaned_data = super().clean()
+        property_obj = cleaned_data.get("property")
+        if property_obj is None or property_obj.property_type not in (
+            Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+        ):
+            return cleaned_data
+
+        wants_published = cleaned_data.get("is_published", False)
+        initial_property = self.initial.get("property")
+        initial_property_id = getattr(
+            initial_property,
+            "pk",
+            initial_property,
+        )
+        publication_requested = (
+            wants_published
+            and (
+                not self.instance.pk
+                or not self.initial.get("is_published", False)
+                or initial_property_id != property_obj.pk
+            )
+        )
+        if not publication_requested:
+            return cleaned_data
+
+        lock_property_rental_unit_publication(property_obj.pk)
+        published_units = property_obj.rental_units.filter(is_published=True)
+        if self.instance.pk and self.instance.property_id == property_obj.pk:
+            published_units = published_units.exclude(pk=self.instance.pk)
+        if published_units.exists():
+            self.add_error(
+                "is_published",
+                "APARTMENT and HOUSE properties may have only one "
+                "published rental unit.",
+            )
+        return cleaned_data
+
+
 @admin.register(RentalUnit)
 class RentalUnitAdmin(UkrainianAdminMixin, admin.ModelAdmin):
+    form = RentalUnitAdminForm
 
     list_display = (
         "id",

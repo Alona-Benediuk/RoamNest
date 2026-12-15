@@ -134,9 +134,9 @@ class CapacityBookingAPITests(APITestCase):
             status=booking_status or Booking.Status.PENDING,
         )
 
-    def booking_payload(self, start, end, guests=1):
+    def booking_payload(self, start, end, guests=1, rental_unit=None):
         return {
-            "rental_unit": self.unit.pk,
+            "rental_unit": (rental_unit or self.unit).pk,
             "check_in": start.isoformat(),
             "check_out": end.isoformat(),
             "guests": guests,
@@ -209,6 +209,146 @@ class CapacityBookingAPITests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_house_allows_adjacent_but_rejects_overlapping_booking(self):
+        self.property.property_type = Property.PropertyType.HOUSE
+        self.property.save(update_fields=["property_type"])
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+
+        adjacent_response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=2),
+                self.start + timedelta(days=4),
+            ),
+            format="json",
+        )
+        overlap_response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(adjacent_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(overlap_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_apartment_booking_blocks_overlaps_across_rental_units(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        other_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second apartment representation",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("120.00"),
+            max_guests=3,
+            is_published=True,
+        )
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+
+        overlapping_response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+                rental_unit=other_unit,
+            ),
+            format="json",
+        )
+        adjacent_response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=2),
+                self.start + timedelta(days=4),
+                rental_unit=other_unit,
+            ),
+            format="json",
+        )
+
+        self.assertEqual(overlapping_response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(adjacent_response.status_code, status.HTTP_201_CREATED)
+
+    def test_deactivating_first_unit_does_not_free_its_booked_dates(self):
+        owner = User.objects.create_user(username="apartment_unit_owner")
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.property.owner = owner
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["owner", "property_type"])
+        self.unit.is_published = True
+        self.unit.save(update_fields=["is_published"])
+        other_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Replacement apartment unit",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("120.00"),
+            max_guests=3,
+            is_published=True,
+        )
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+
+        owner_client = APIClient()
+        owner_client.force_authenticate(owner)
+        delete_response = owner_client.delete(
+            reverse("rental-unit-detail", args=[self.unit.pk])
+        )
+        self.assertEqual(delete_response.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(self.guest)
+        booking_response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+                rental_unit=other_unit,
+            ),
+            format="json",
+        )
+
+        self.assertEqual(booking_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cancelled_and_rejected_bookings_do_not_block_other_units(self):
+        self.property.property_type = Property.PropertyType.HOUSE
+        self.property.save(update_fields=["property_type"])
+        other_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second house representation",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("120.00"),
+            max_guests=3,
+            is_published=True,
+        )
+        for offset, inactive_status in enumerate(
+            (Booking.Status.CANCELLED, Booking.Status.REJECTED)
+        ):
+            with self.subTest(status=inactive_status):
+                check_in = self.start + timedelta(days=offset * 4)
+                check_out = check_in + timedelta(days=2)
+                self.add_booking(
+                    check_in,
+                    check_out,
+                    booking_status=inactive_status,
+                )
+                response = self.client.post(
+                    reverse("booking-list"),
+                    self.booking_payload(
+                        check_in + timedelta(days=1),
+                        check_out + timedelta(days=1),
+                        rental_unit=other_unit,
+                    ),
+                    format="json",
+                )
+                self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
     def test_hotel_rejects_request_when_peak_uses_all_rooms(self):
         self.add_booking(
@@ -395,6 +535,60 @@ class ConcurrentCapacityBookingTests(TransactionTestCase):
 
         self.assertFalse(available)
 
+    def test_concurrent_apartment_bookings_on_distinct_units_do_not_deadlock_or_overlap(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        second_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second apartment unit",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+        start_barrier = threading.Barrier(2)
+
+        def send_booking(unit):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(self.guest)
+                start_barrier.wait(timeout=10)
+                return client.post(
+                    reverse("booking-list"),
+                    {
+                        "rental_unit": unit.pk,
+                        "check_in": self.start.isoformat(),
+                        "check_out": (self.start + timedelta(days=2)).isoformat(),
+                        "guests": 1,
+                        "contact_name": "Concurrent Guest",
+                        "contact_phone": "+380000000000",
+                        "contact_email": "concurrent@example.com",
+                    },
+                    format="json",
+                ).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(send_booking, self.unit)
+            second = executor.submit(send_booking, second_unit)
+            statuses = [first.result(timeout=20), second.result(timeout=20)]
+
+        self.assertCountEqual(
+            statuses,
+            [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST],
+        )
+        self.assertEqual(
+            Booking.objects.filter(
+                rental_unit__property=self.property,
+                status__in=[Booking.Status.PENDING, Booking.Status.CONFIRMED],
+                check_in__lt=self.start + timedelta(days=2),
+                check_out__gt=self.start,
+            ).count(),
+            1,
+        )
+
 
 class BookingAdminCapacityTests(TestCase):
     def setUp(self):
@@ -538,7 +732,12 @@ class BookingAdminCapacityTests(TestCase):
                     form = BookingAdmin.BookingAdminForm(data=form_data)
                     self.assertIsNone(form.instance.pk)
                     self.assertFalse(form.is_valid())
-                    self.assertIn("status", form.errors)
+                    expected_error = (
+                        "check_in"
+                        if property_type == Property.PropertyType.APARTMENT
+                        else "status"
+                    )
+                    self.assertIn(expected_error, form.errors)
 
         self.target_booking.refresh_from_db()
         self.assertEqual(
@@ -559,6 +758,25 @@ class BookingAdminCapacityTests(TestCase):
 
         self.assertIsNone(form.instance.pk)
         self.assertTrue(form.is_valid(), form.errors)
+
+    def test_admin_rejects_apartment_overlap_across_rental_units(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        second_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second admin apartment unit",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("100.00"),
+            max_guests=2,
+            is_published=True,
+        )
+        form_data = self.booking_form_data()
+        form_data["rental_unit"] = second_unit.pk
+
+        with transaction.atomic():
+            form = BookingAdmin.BookingAdminForm(data=form_data)
+            self.assertFalse(form.is_valid())
+            self.assertIn("check_in", form.errors)
 
     def test_admin_cannot_confirm_pending_booking_without_payment(self):
         self.target_booking.status = Booking.Status.PENDING

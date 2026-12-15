@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ..models import Property, RentalUnit
+from ..locking import lock_property_rental_unit_publication
 from ..serializers import (
     RentalUnitSerializer,
     RentalUnitWriteSerializer,
@@ -57,52 +58,36 @@ class PropertyRentalUnitListCreateAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        property_obj = get_object_or_404(
-            Property,
-            pk=pk,
-        )
-
-        if property_obj.owner_id != request.user.id:
-            return Response(
-                {"detail": "You can only add rooms to your own properties."},
-                status=status.HTTP_403_FORBIDDEN,
+        with transaction.atomic():
+            lock_property_rental_unit_publication(pk)
+            property_obj = get_object_or_404(
+                Property.objects.select_for_update(),
+                pk=pk,
             )
 
-        if property_obj.property_type in (
-            Property.PropertyType.APARTMENT,
-            Property.PropertyType.HOUSE,
-        ):
-            return Response(
-                {
-                    "detail": (
-                        "Rental units are not allowed for APARTMENT or HOUSE properties."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+            if property_obj.owner_id != request.user.id:
+                return Response(
+                    {"detail": "You can only add rooms to your own properties."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            serializer = RentalUnitWriteSerializer(
+                data=request.data,
+                context={"property_obj": property_obj},
             )
+            if not serializer.is_valid():
+                return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        serializer = RentalUnitWriteSerializer(data=request.data)
+            if (
+                serializer.validated_data.get("is_published", False)
+                and property_obj.status != Property.Status.PUBLISHED
+            ):
+                return Response(
+                    {"is_published": "Cannot publish a room while its property is not published."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-        if not serializer.is_valid():
-            return Response(
-                serializer.errors,
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if (
-            serializer.validated_data.get("is_published", False)
-            and property_obj.status != Property.Status.PUBLISHED
-        ):
-            return Response(
-                {
-                    "is_published": (
-                        "Cannot publish a room while its property is not published."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        rental_unit = serializer.save(property=property_obj)
+            rental_unit = serializer.save(property=property_obj)
 
         return Response(
             RentalUnitSerializer(rental_unit).data,
@@ -182,6 +167,18 @@ class RentalUnitDetailAPIView(APIView):
             )
 
         with transaction.atomic():
+            property_id = RentalUnit.objects.filter(pk=pk).values_list(
+                "property_id",
+                flat=True,
+            ).first()
+            if property_id is None:
+                return Response(
+                    {"detail": "Room not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            lock_property_rental_unit_publication(property_id)
+
             try:
                 rental_unit = RentalUnit.objects.select_for_update().get(
                     pk=pk
@@ -191,6 +188,16 @@ class RentalUnitDetailAPIView(APIView):
                     {"detail": "Room not found."},
                     status=status.HTTP_404_NOT_FOUND,
                 )
+
+            if rental_unit.property_id != property_id:
+                return Response(
+                    {"detail": "Rental unit property changed; retry the request."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            rental_unit.property = Property.objects.select_for_update().get(
+                pk=rental_unit.property_id
+            )
 
             if rental_unit.property.owner_id != request.user.id:
                 return Response(
