@@ -80,7 +80,7 @@ class ReviewListAPIView(generics.ListAPIView):
     permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
-        return Review.objects.filter(
+        queryset = Review.objects.filter(
             status=Review.Status.APPROVED
         ).select_related(
             "booking",
@@ -88,6 +88,14 @@ class ReviewListAPIView(generics.ListAPIView):
             "booking__rental_unit__property",
             "booking__user",
         ).prefetch_related("images")
+
+        property_id = self.request.query_params.get("property")
+        if property_id:
+            queryset = queryset.filter(
+                booking__rental_unit__property_id=property_id
+            )
+
+        return queryset
 
 
 class ReviewDetailAPIView(APIView):

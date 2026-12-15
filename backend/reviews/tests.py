@@ -51,10 +51,12 @@ class ReviewAPITests(APITestCase):
         )
         self.booking = self.make_booking(self.user)
 
-    def make_booking(self, user, status=Booking.Status.COMPLETED):
+    def make_booking(
+        self, user, status=Booking.Status.COMPLETED, rental_unit=None
+    ):
         return Booking.objects.create(
             user=user,
-            rental_unit=self.unit,
+            rental_unit=rental_unit or self.unit,
             check_in=date.today() - timedelta(days=5),
             check_out=date.today() - timedelta(days=3),
             guests=1,
@@ -204,6 +206,76 @@ class ReviewAPITests(APITestCase):
         self.assertEqual(self.client.get(f"/api/reviews/{pending.pk}/").status_code, 404)
         self.assertEqual(self.client.get(f"/api/reviews/{rejected.pk}/").status_code, 404)
         self.assertEqual(self.client.get(f"/api/reviews/{approved.pk}/").status_code, 200)
+
+    def test_public_list_filters_approved_reviews_by_property(self):
+        first_review = self.create_review(
+            self.make_booking(self.user), Review.Status.APPROVED
+        )
+        second_property = Property.objects.create(
+            owner=self.owner,
+            title="Another stay",
+            description="Another description",
+            property_type=Property.PropertyType.HOTEL,
+            address="2 Main Street",
+            city="Lviv",
+        )
+        second_unit = RentalUnit.objects.create(
+            property=second_property,
+            title="Another room",
+            room_type="private",
+            price_per_night="120.00",
+            max_guests=2,
+        )
+        second_booking = self.make_booking(
+            self.other_user, rental_unit=second_unit
+        )
+        second_review = self.create_review(
+            second_booking, Review.Status.APPROVED
+        )
+        self.create_review(self.make_booking(self.user), Review.Status.PENDING)
+
+        response = self.client.get(
+            "/api/reviews/", {"property": self.property.pk}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {item["id"] for item in response.data}, {first_review.pk}
+        )
+        self.assertNotIn(second_review.pk, {item["id"] for item in response.data})
+
+    def test_public_list_without_property_returns_all_approved_reviews(self):
+        first_review = self.create_review(
+            self.make_booking(self.user), Review.Status.APPROVED
+        )
+        second_property = Property.objects.create(
+            owner=self.owner,
+            title="Another stay",
+            description="Another description",
+            property_type=Property.PropertyType.HOTEL,
+            address="2 Main Street",
+            city="Lviv",
+        )
+        second_unit = RentalUnit.objects.create(
+            property=second_property,
+            title="Another room",
+            room_type="private",
+            price_per_night="120.00",
+            max_guests=2,
+        )
+        second_review = self.create_review(
+            self.make_booking(self.other_user, rental_unit=second_unit),
+            Review.Status.APPROVED,
+        )
+        self.create_review(self.make_booking(self.user), Review.Status.REJECTED)
+
+        response = self.client.get("/api/reviews/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {item["id"] for item in response.data},
+            {first_review.pk, second_review.pk},
+        )
 
     def test_my_reviews_returns_all_own_moderation_statuses_only(self):
         self.create_review()
