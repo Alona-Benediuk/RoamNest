@@ -206,6 +206,35 @@ class RentalUnitCapacityUpdateAPITests(APITestCase):
         self.unit.refresh_from_db()
         self.assertEqual(self.unit.rooms_count, 1)
 
+    def test_expired_pending_bookings_do_not_reduce_hotel_or_hostel_capacity(self):
+        for property_type in (
+            Property.PropertyType.HOTEL,
+            Property.PropertyType.HOSTEL,
+        ):
+            with self.subTest(property_type=property_type):
+                self.property.property_type = property_type
+                self.property.save(update_fields=["property_type"])
+                first = self.add_booking(
+                    self.start,
+                    self.start + timedelta(days=2),
+                    guests=3,
+                )
+                second = self.add_booking(
+                    self.start,
+                    self.start + timedelta(days=2),
+                    guests=3,
+                )
+                Booking.objects.filter(
+                    pk__in=[first.pk, second.pk]
+                ).update(created_at=timezone.now() - timedelta(hours=49))
+
+                response = self.update_rooms(1)
+
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.unit.refresh_from_db()
+                self.assertEqual(self.unit.rooms_count, 1)
+                Booking.objects.filter(pk__in=[first.pk, second.pk]).delete()
+
     def test_non_capacity_property_types_keep_existing_behavior(self):
         for property_type in (
             Property.PropertyType.APARTMENT,
@@ -487,6 +516,43 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         property_obj.refresh_from_db()
         self.assertEqual(property_obj.property_type, Property.PropertyType.HOTEL)
+
+    def test_property_type_change_ignores_expired_pending_booking(self):
+        property_obj = self.make_property(
+            "Expired booking hotel",
+            Property.PropertyType.HOTEL,
+        )
+        unit = self.make_rental_unit(property_obj)
+        guest = User.objects.create_user(username="expired_type_guest")
+        booking = Booking.objects.create(
+            user=guest,
+            rental_unit=unit,
+            check_in=timezone.localdate() + timedelta(days=20),
+            check_out=timezone.localdate() + timedelta(days=22),
+            guests=1,
+            contact_name="Guest",
+            contact_phone="+380000000000",
+            contact_email="expired@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=Booking.Status.PENDING,
+        )
+        Booking.objects.filter(pk=booking.pk).update(
+            created_at=timezone.now() - timedelta(hours=49)
+        )
+
+        response = self.client.patch(
+            reverse("property-detail", args=[property_obj.pk]),
+            {"property_type": Property.PropertyType.APARTMENT},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        property_obj.refresh_from_db()
+        self.assertEqual(
+            property_obj.property_type,
+            Property.PropertyType.APARTMENT,
+        )
 
     def test_other_owner_cannot_create_rental_unit(self):
         other_owner = User.objects.create_user(
@@ -1217,6 +1283,35 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
             [row["id"] for row in adjacent_response.data],
             [self.property.pk],
         )
+
+    def test_expired_pending_does_not_hide_any_property_type_in_search(self):
+        booking = self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(
+            created_at=now - timedelta(hours=49)
+        )
+
+        for property_type in Property.PropertyType.values:
+            with self.subTest(property_type=property_type):
+                self.property.property_type = property_type
+                self.property.save(update_fields=["property_type"])
+                self.unit.rooms_count = 1
+                self.unit.save(update_fields=["rooms_count"])
+                with patch(
+                    "bookings.expiration.timezone.now",
+                    return_value=now,
+                ):
+                    response = self.search(
+                        self.start,
+                        self.start + timedelta(days=2),
+                    )
+                self.assertEqual(
+                    [row["id"] for row in response.data],
+                    [self.property.pk],
+                )
 
 
 class PropertyPolicyUpdateAPITests(APITestCase):

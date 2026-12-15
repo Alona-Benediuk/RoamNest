@@ -5,6 +5,11 @@ from rest_framework import serializers
 
 from .models import Booking
 from .availability import maximum_simultaneous_occupancy
+from .expiration import (
+    active_booking_condition,
+    booking_expires_at,
+    is_pending_booking_expired,
+)
 
 
 class BookingSerializer(serializers.ModelSerializer):
@@ -22,6 +27,8 @@ class BookingSerializer(serializers.ModelSerializer):
         source="rental_unit.title",
         read_only=True,
     )
+    expires_at = serializers.SerializerMethodField()
+    is_expired = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -42,6 +49,8 @@ class BookingSerializer(serializers.ModelSerializer):
             "price_per_night",
             "total_price",
             "status",
+            "expires_at",
+            "is_expired",
             "created_at",
             "updated_at",
         ]
@@ -55,9 +64,19 @@ class BookingSerializer(serializers.ModelSerializer):
             "price_per_night",
             "total_price",
             "status",
+            "expires_at",
+            "is_expired",
             "created_at",
             "updated_at",
         ]
+
+    def get_expires_at(self, booking):
+        if booking.status != Booking.Status.PENDING:
+            return None
+        return booking_expires_at(booking)
+
+    def get_is_expired(self, booking):
+        return is_pending_booking_expired(booking)
 
     @staticmethod
     def has_availability(
@@ -67,27 +86,20 @@ class BookingSerializer(serializers.ModelSerializer):
         guests,
         exclude_booking_id=None,
     ):
+        now = timezone.now()
         property_type = rental_unit.property.property_type
         if property_type in ("APARTMENT", "HOUSE"):
             overlapping_bookings = Booking.objects.filter(
                 rental_unit__property_id=rental_unit.property_id,
                 check_in__lt=check_out,
                 check_out__gt=check_in,
-                status__in=[
-                    Booking.Status.PENDING,
-                    Booking.Status.CONFIRMED,
-                ],
-            )
+            ).filter(active_booking_condition(now=now))
         else:
             overlapping_bookings = Booking.objects.filter(
                 rental_unit=rental_unit,
                 check_in__lt=check_out,
                 check_out__gt=check_in,
-                status__in=[
-                    Booking.Status.PENDING,
-                    Booking.Status.CONFIRMED,
-                ],
-            )
+            ).filter(active_booking_condition(now=now))
 
         if exclude_booking_id:
             overlapping_bookings = overlapping_bookings.exclude(

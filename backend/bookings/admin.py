@@ -1,6 +1,7 @@
 ﻿
 from django.contrib import admin
 from django import forms
+from django.utils import timezone
 from types import SimpleNamespace
 
 from properties.models import Property, RentalUnit
@@ -11,6 +12,7 @@ from .capacity import (
     maximum_active_booking_occupancy,
 )
 from .models import Booking
+from .expiration import active_booking_condition, is_booking_active
 
 
 class BookingStatusFilter(admin.SimpleListFilter):
@@ -51,6 +53,8 @@ class BookingAdmin(admin.ModelAdmin):
             if new_status is None or new_rental_unit is None:
                 return cleaned_data
 
+            now = timezone.now()
+
             old_booking = None
             if self.instance.pk:
                 old_booking = (
@@ -62,6 +66,7 @@ class BookingAdmin(admin.ModelAdmin):
                         "check_in",
                         "check_out",
                         "guests",
+                        "created_at",
                     )
                     .first()
                 )
@@ -97,12 +102,19 @@ class BookingAdmin(admin.ModelAdmin):
                 old_booking["rental_unit_id"] if old_booking else None
             )
             old_status = old_booking["status"] if old_booking else None
-            active_statuses = {
-                Booking.Status.PENDING,
-                Booking.Status.CONFIRMED,
-            }
-            old_is_active = old_status in active_statuses
-            new_is_active = new_status in active_statuses
+            old_created_at = (
+                old_booking["created_at"] if old_booking else None
+            )
+            old_is_active = is_booking_active(
+                old_status,
+                old_created_at,
+                now=now,
+            )
+            new_is_active = is_booking_active(
+                new_status,
+                old_created_at or now,
+                now=now,
+            )
             occupancy_changed = (
                 old_booking is None
                 or old_rental_unit_id != new_rental_unit.pk
@@ -167,12 +179,33 @@ class BookingAdmin(admin.ModelAdmin):
                     or current_booking.check_in != old_booking["check_in"]
                     or current_booking.check_out != old_booking["check_out"]
                     or current_booking.guests != old_booking["guests"]
+                    or current_booking.created_at != old_booking["created_at"]
                 ):
                     self.add_error(
                         None,
                         "This booking changed concurrently. Reload the page.",
                     )
                     return cleaned_data
+
+                now = timezone.now()
+                old_is_active = is_booking_active(
+                    current_booking.status,
+                    current_booking.created_at,
+                    now=now,
+                )
+                new_is_active = is_booking_active(
+                    new_status,
+                    current_booking.created_at,
+                    now=now,
+                )
+            else:
+                now = timezone.now()
+                old_is_active = False
+                new_is_active = is_booking_active(
+                    new_status,
+                    now,
+                    now=now,
+                )
 
             if not new_is_active or (old_is_active and not occupancy_changed):
                 return cleaned_data
@@ -183,10 +216,9 @@ class BookingAdmin(admin.ModelAdmin):
             ):
                 overlapping_property_bookings = Booking.objects.filter(
                     rental_unit__property_id=locked_unit.property_id,
-                    status__in=active_statuses,
                     check_in__lt=cleaned_data["check_out"],
                     check_out__gt=cleaned_data["check_in"],
-                )
+                ).filter(active_booking_condition(now=now))
                 if self.instance.pk:
                     overlapping_property_bookings = (
                         overlapping_property_bookings.exclude(
@@ -210,6 +242,7 @@ class BookingAdmin(admin.ModelAdmin):
                 locked_unit,
                 exclude_booking_id=self.instance.pk,
                 additional_booking=proposed_booking,
+                now=now,
             )
             if peak_occupancy > active_booking_capacity(locked_unit):
                 self.add_error(

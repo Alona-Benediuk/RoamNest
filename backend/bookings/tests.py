@@ -1,10 +1,11 @@
 import uuid
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import skipUnless
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.db import close_old_connections, connection, transaction
@@ -23,6 +24,7 @@ from .models import Booking
 from .serializers import BookingSerializer
 from .availability import maximum_simultaneous_occupancy
 from .admin import BookingAdmin
+from .expiration import PENDING_BOOKING_TIMEOUT
 
 
 class MaximumOccupancyUnitTests(SimpleTestCase):
@@ -144,6 +146,14 @@ class CapacityBookingAPITests(APITestCase):
             "contact_phone": "+380000000000",
             "contact_email": "new@example.com",
         }
+
+    def assert_expires_at_matches(self, response, expected):
+        self.assertIsInstance(response.data["expires_at"], datetime)
+        self.assertEqual(response.data["expires_at"], expected)
+        serialized = datetime.fromisoformat(
+            response.json()["expires_at"].replace("Z", "+00:00")
+        )
+        self.assertLess(abs((serialized - expected).total_seconds()), 0.001)
 
     def test_hotel_creation_uses_peak_not_all_overlapping_bookings(self):
         self.add_booking(self.start, self.start + timedelta(days=1))
@@ -275,6 +285,34 @@ class CapacityBookingAPITests(APITestCase):
 
         self.assertEqual(overlapping_response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(adjacent_response.status_code, status.HTTP_201_CREATED)
+
+    def test_house_booking_blocks_overlaps_across_rental_units(self):
+        self.property.property_type = Property.PropertyType.HOUSE
+        self.property.save(update_fields=["property_type"])
+        other_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second house representation",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("120.00"),
+            max_guests=3,
+            is_published=True,
+        )
+        self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+                rental_unit=other_unit,
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_deactivating_first_unit_does_not_free_its_booked_dates(self):
         owner = User.objects.create_user(username="apartment_unit_owner")
@@ -442,12 +480,232 @@ class CapacityBookingAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_pending_booking_at_47_hours_59_minutes_still_blocks(self):
+        self.unit.rooms_count = 1
+        self.unit.save(update_fields=["rooms_count"])
+        booking = self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(
+            created_at=now - timedelta(hours=47, minutes=59)
+        )
+
+        with patch("bookings.expiration.timezone.now", return_value=now):
+            response = self.client.post(
+                reverse("booking-list"),
+                self.booking_payload(
+                    self.start + timedelta(days=1),
+                    self.start + timedelta(days=3),
+                ),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_pending_booking_at_48_hour_boundary_no_longer_blocks(self):
+        booking = self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(
+            created_at=now - timedelta(hours=48)
+        )
+
+        with patch("bookings.expiration.timezone.now", return_value=now):
+            response = self.client.post(
+                reverse("booking-list"),
+                self.booking_payload(
+                    self.start + timedelta(days=1),
+                    self.start + timedelta(days=3),
+                ),
+                format="json",
+            )
+            expired_detail = self.client.get(
+                reverse("booking-detail", args=[booking.pk])
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(expired_detail.status_code, status.HTTP_200_OK)
+        self.assertTrue(expired_detail.data["is_expired"])
+        self.assertEqual(
+            expired_detail.data["status"],
+            Booking.Status.PENDING,
+        )
+
+    def test_expired_pending_does_not_block_hotel_or_hostel_capacity(self):
+        existing = self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+            guests=1,
+        )
+        now = timezone.now()
+        Booking.objects.filter(pk=existing.pk).update(
+            created_at=now - timedelta(hours=49)
+        )
+
+        for property_type in (
+            Property.PropertyType.HOTEL,
+            Property.PropertyType.HOSTEL,
+        ):
+            with self.subTest(property_type=property_type):
+                self.property.property_type = property_type
+                self.property.save(update_fields=["property_type"])
+                self.unit.rooms_count = 1
+                self.unit.save(update_fields=["rooms_count"])
+                with patch(
+                    "bookings.expiration.timezone.now",
+                    return_value=now,
+                ):
+                    response = self.client.post(
+                        reverse("booking-list"),
+                        self.booking_payload(
+                            self.start + timedelta(days=1),
+                            self.start + timedelta(days=3),
+                        ),
+                        format="json",
+                    )
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_201_CREATED,
+                )
+                Booking.objects.filter(pk=response.data["id"]).delete()
+
+    def test_expired_apartment_booking_on_another_unit_does_not_block(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        other_unit = RentalUnit.objects.create(
+            property=self.property,
+            title="Second whole-property unit",
+            room_type="WHOLE_PROPERTY",
+            price_per_night=Decimal("100.00"),
+            max_guests=4,
+            is_published=True,
+        )
+        existing = self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+        )
+        now = timezone.now()
+        Booking.objects.filter(pk=existing.pk).update(
+            created_at=now - timedelta(hours=49)
+        )
+
+        with patch("bookings.expiration.timezone.now", return_value=now):
+            response = self.client.post(
+                reverse("booking-list"),
+                self.booking_payload(
+                    self.start + timedelta(days=1),
+                    self.start + timedelta(days=3),
+                    rental_unit=other_unit,
+                ),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_old_confirmed_booking_still_blocks_availability(self):
+        self.unit.rooms_count = 1
+        self.unit.save(update_fields=["rooms_count"])
+        booking = self.add_booking(
+            self.start,
+            self.start + timedelta(days=2),
+            booking_status=Booking.Status.CONFIRMED,
+        )
+        Booking.objects.filter(pk=booking.pk).update(
+            created_at=timezone.now() - timedelta(days=10)
+        )
+
+        response = self.client.post(
+            reverse("booking-list"),
+            self.booking_payload(
+                self.start + timedelta(days=1),
+                self.start + timedelta(days=3),
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_booking_api_exposes_expiry_fields_without_changing_status(self):
+        payload = self.booking_payload(
+            self.start + timedelta(days=5),
+            self.start + timedelta(days=7),
+        )
+        payload.update({"expires_at": "2000-01-01T00:00:00Z", "is_expired": True})
+        response = self.client.post(
+            reverse("booking-list"),
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        response_data = response.json()
+        self.assertIn("expires_at", response_data)
+        self.assertFalse(response_data["is_expired"])
+        booking = Booking.objects.get(pk=response.data["id"])
+        self.assert_expires_at_matches(
+            response,
+            booking.created_at + PENDING_BOOKING_TIMEOUT,
+        )
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(
+            created_at=now - timedelta(hours=49)
+        )
+
+        with patch("bookings.expiration.timezone.now", return_value=now):
+            detail = self.client.get(
+                reverse("booking-detail", args=[booking.pk])
+            )
+
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["status"], Booking.Status.PENDING)
+        self.assertTrue(detail.data["is_expired"])
+        booking.refresh_from_db()
+        self.assert_expires_at_matches(
+            detail,
+            booking.created_at + PENDING_BOOKING_TIMEOUT,
+        )
+
+
+class ConcurrentAPIRequestMixin:
+    def run_concurrently(self, requests):
+        barrier = threading.Barrier(len(requests))
+
+        def send(user, method, url, data):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(user=user)
+                barrier.wait(timeout=10)
+                if method == "PATCH":
+                    response = client.patch(url, data, format="json")
+                else:
+                    response = client.post(url, data, format="json")
+                return response.status_code
+            except Exception as error:
+                return error
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=len(requests)) as executor:
+            futures = [
+                executor.submit(send, user, method, url, data)
+                for user, method, url, data in requests
+            ]
+            return [future.result(timeout=30) for future in futures]
+
 
 @skipUnless(
     connection.vendor == "postgresql",
     "select_for_update concurrency requires PostgreSQL.",
 )
-class ConcurrentCapacityBookingTests(TransactionTestCase):
+class ConcurrentCapacityBookingTests(
+    ConcurrentAPIRequestMixin,
+    TransactionTestCase,
+):
     reset_sequences = True
 
     def setUp(self):
@@ -472,6 +730,21 @@ class ConcurrentCapacityBookingTests(TransactionTestCase):
             is_published=True,
         )
         self.start = timezone.localdate() + timedelta(days=50)
+
+    def add_booking(self, booking_status=Booking.Status.PENDING):
+        return Booking.objects.create(
+            user=self.guest,
+            rental_unit=self.unit,
+            check_in=self.start,
+            check_out=self.start + timedelta(days=2),
+            guests=1,
+            contact_name="Race Guest",
+            contact_phone="+380000000000",
+            contact_email="race@example.com",
+            price_per_night=Decimal("100.00"),
+            total_price=Decimal("200.00"),
+            status=booking_status,
+        )
 
     def test_second_transaction_rechecks_capacity_after_unit_lock(self):
         first_has_lock = threading.Event()
@@ -534,6 +807,55 @@ class ConcurrentCapacityBookingTests(TransactionTestCase):
                 allow_first_commit.set()
 
         self.assertFalse(available)
+
+    def test_expired_confirmation_racing_new_booking_never_creates_payment(self):
+        owner = User.objects.create_user(username="expiry_race_owner")
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.property.owner = owner
+        self.property.save(update_fields=["owner"])
+        stale_booking = self.add_booking()
+        Booking.objects.filter(pk=stale_booking.pk).update(
+            created_at=timezone.now() - timedelta(hours=49)
+        )
+
+        create_request = (
+            self.guest,
+            "POST",
+            reverse("booking-list"),
+            {
+                "rental_unit": self.unit.pk,
+                "check_in": self.start.isoformat(),
+                "check_out": (self.start + timedelta(days=2)).isoformat(),
+                "guests": 1,
+                "contact_name": "New Guest",
+                "contact_phone": "+380000000000",
+                "contact_email": "new@example.com",
+            },
+        )
+        confirm_request = (
+            owner,
+            "PATCH",
+            reverse("owner-booking-update", args=[stale_booking.pk]),
+            {"status": Booking.Status.CONFIRMED},
+        )
+
+        create_status, confirmation_status = self.run_concurrently(
+            [create_request, confirm_request]
+        )
+
+        self.assertNotIsInstance(create_status, Exception)
+        self.assertNotIsInstance(confirmation_status, Exception)
+        self.assertEqual(
+            create_status,
+            status.HTTP_201_CREATED,
+        )
+        self.assertEqual(
+            confirmation_status,
+            status.HTTP_409_CONFLICT,
+        )
+        stale_booking.refresh_from_db()
+        self.assertEqual(stale_booking.status, Booking.Status.PENDING)
+        self.assertFalse(Payment.objects.filter(booking=stale_booking).exists())
 
     def test_concurrent_apartment_bookings_on_distinct_units_do_not_deadlock_or_overlap(self):
         self.property.property_type = Property.PropertyType.APARTMENT
@@ -759,6 +1081,18 @@ class BookingAdminCapacityTests(TestCase):
         self.assertIsNone(form.instance.pk)
         self.assertTrue(form.is_valid(), form.errors)
 
+    def test_admin_capacity_ignores_expired_pending_booking(self):
+        self.property.property_type = Property.PropertyType.APARTMENT
+        self.property.save(update_fields=["property_type"])
+        Booking.objects.filter(pk=self.active_booking.pk).update(
+            created_at=timezone.now() - timedelta(hours=49)
+        )
+        form = BookingAdmin.BookingAdminForm(
+            data=self.booking_form_data()
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+
     def test_admin_rejects_apartment_overlap_across_rental_units(self):
         self.property.property_type = Property.PropertyType.APARTMENT
         self.property.save(update_fields=["property_type"])
@@ -799,6 +1133,9 @@ class BookingAdminCapacityTests(TestCase):
     def test_admin_post_keeps_pending_booking_when_confirmation_is_blocked(self):
         self.target_booking.status = Booking.Status.PENDING
         self.target_booking.save(update_fields=["status"])
+        Booking.objects.filter(pk=self.target_booking.pk).update(
+            created_at=timezone.now() - timedelta(hours=49)
+        )
         booking_before = Booking.objects.filter(
             pk=self.target_booking.pk
         ).values().get()
@@ -1079,6 +1416,41 @@ class OwnerBookingPaymentAPITests(APITestCase):
         self.assertEqual(self.booking.status, Booking.Status.CONFIRMED)
         self.assertEqual(payment.status, Payment.Status.PAID)
         self.assertTrue(Payout.objects.filter(payment=payment).exists())
+
+    def test_owner_cannot_confirm_expired_pending_booking_or_create_payment(self):
+        self.add_default_card()
+        now = timezone.now()
+        Booking.objects.filter(pk=self.booking.pk).update(
+            created_at=now - timedelta(hours=48)
+        )
+
+        with patch("bookings.expiration.timezone.now", return_value=now):
+            response = self.confirm()
+
+        self.booking.refresh_from_db()
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn("expired", response.data["detail"])
+        self.assertEqual(response.data["booking"]["status"], Booking.Status.PENDING)
+        self.assertTrue(response.data["booking"]["is_expired"])
+        self.assertEqual(self.booking.status, Booking.Status.PENDING)
+        self.assertFalse(Payment.objects.filter(booking=self.booking).exists())
+        self.assertFalse(Payout.objects.filter(payment__booking=self.booking).exists())
+
+    def test_owner_can_reject_expired_pending_booking(self):
+        Booking.objects.filter(pk=self.booking.pk).update(
+            created_at=timezone.now() - timedelta(hours=49)
+        )
+
+        response = self.client.patch(
+            self.url,
+            {"status": Booking.Status.REJECTED},
+            format="json",
+        )
+
+        self.booking.refresh_from_db()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.booking.status, Booking.Status.REJECTED)
+        self.assertFalse(Payment.objects.filter(booking=self.booking).exists())
 
     def test_owner_patch_rejects_unexpected_fields_without_changes(self):
         payment, payout = self.prepare_confirmed_payment_and_payout()
@@ -1379,6 +1751,20 @@ class BookingAccessAPITests(APITestCase):
         self.assertEqual(response.data["id"], self.own_booking.pk)
         self.assertEqual(response.data["contact_email"], "guest@example.com")
 
+    def test_guest_can_cancel_expired_pending_booking(self):
+        Booking.objects.filter(pk=self.own_booking.pk).update(
+            created_at=timezone.now() - timedelta(hours=49)
+        )
+        self.client.force_authenticate(self.guest)
+
+        response = self.client.post(
+            reverse("booking-cancel", args=[self.own_booking.pk])
+        )
+
+        self.own_booking.refresh_from_db()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.own_booking.status, Booking.Status.CANCELLED)
+
     def test_guest_cannot_view_another_guests_booking(self):
         self.client.force_authenticate(self.guest)
 
@@ -1537,7 +1923,10 @@ class BookingAccessAPITests(APITestCase):
     connection.vendor == "postgresql",
     "Booking payment concurrency requires PostgreSQL.",
 )
-class ConcurrentBookingPaymentAPITests(TransactionTestCase):
+class ConcurrentBookingPaymentAPITests(
+    ConcurrentAPIRequestMixin,
+    TransactionTestCase,
+):
     reset_sequences = True
 
     def setUp(self):
@@ -1611,32 +2000,6 @@ class ConcurrentBookingPaymentAPITests(TransactionTestCase):
         self.booking.status = Booking.Status.CONFIRMED
         self.booking.save(update_fields=["status", "updated_at"])
         return payment, payout
-
-    def run_concurrently(self, requests):
-        barrier = threading.Barrier(len(requests))
-
-        def send(user, method, url, data):
-            close_old_connections()
-            try:
-                client = APIClient()
-                client.force_authenticate(user=user)
-                barrier.wait(timeout=10)
-                if method == "PATCH":
-                    response = client.patch(url, data, format="json")
-                else:
-                    response = client.post(url, data, format="json")
-                return response.status_code
-            except Exception as error:
-                return error
-            finally:
-                close_old_connections()
-
-        with ThreadPoolExecutor(max_workers=len(requests)) as executor:
-            futures = [
-                executor.submit(send, user, method, url, data)
-                for user, method, url, data in requests
-            ]
-            return [future.result(timeout=30) for future in futures]
 
     def confirm_request(self):
         return (
