@@ -11,11 +11,21 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 
+from .models import Profile
 from .serializers import RegisterSerializer, ProfileSerializer
 
 
+def get_or_create_user_profile(user):
+    """Return the user's profile, creating it safely when it is missing."""
+    with transaction.atomic():
+        locked_user = User.objects.select_for_update().get(pk=user.pk)
+        profile, _ = Profile.objects.get_or_create(user=locked_user)
+
+    return profile
+
+
 def get_user_profile_data(user):
-    profile = user.profile
+    profile = get_or_create_user_profile(user)
 
     return {
         "id": user.id,
@@ -35,7 +45,7 @@ class ProfileAPIView(APIView):
 
     def patch(self, request):
         user = request.user
-        profile = user.profile
+        profile = get_or_create_user_profile(user)
 
         if "email" in request.data:
             return Response(
