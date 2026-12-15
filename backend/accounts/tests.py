@@ -14,6 +14,90 @@ from payments.models import Payment
 from .models import Profile
 
 
+class MissingUserProfileAPITests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="profile_missing_user",
+            email="profile-missing@example.com",
+            password="safe-password",
+        )
+        self.client = APIClient()
+
+    def test_login_creates_missing_profile(self):
+        response = self.client.post(
+            reverse("login"),
+            {
+                "email": self.user.email,
+                "password": "safe-password",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["user"]["role"], Profile.Role.USER)
+        self.assertEqual(Profile.objects.filter(user=self.user).count(), 1)
+
+    def test_me_creates_missing_profile(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(reverse("me"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["role"], Profile.Role.USER)
+        self.assertEqual(Profile.objects.filter(user=self.user).count(), 1)
+
+    def test_profile_get_creates_missing_profile(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(reverse("profile"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["role"], Profile.Role.USER)
+        self.assertEqual(Profile.objects.filter(user=self.user).count(), 1)
+
+    def test_profile_patch_creates_missing_profile(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.patch(
+            reverse("profile"),
+            {"phone": "+380501234567"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["phone"], "+380501234567")
+        self.assertEqual(response.data["role"], Profile.Role.USER)
+        self.assertEqual(Profile.objects.filter(user=self.user).count(), 1)
+
+    def test_repeated_requests_reuse_the_same_profile(self):
+        self.client.force_authenticate(self.user)
+
+        first_response = self.client.get(reverse("me"))
+        second_response = self.client.get(reverse("profile"))
+
+        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(Profile.objects.filter(user=self.user).count(), 1)
+
+    def test_profile_creation_does_not_change_user_permissions(self):
+        self.user.is_staff = True
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_staff", "is_superuser"])
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(reverse("me"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_staff)
+        self.assertTrue(self.user.is_superuser)
+        self.assertEqual(self.user.user_permissions.count(), 0)
+        self.assertEqual(
+            Profile.objects.get(user=self.user).role,
+            Profile.Role.USER,
+        )
+
+
 class AdminSiteRolePermissionTests(TestCase):
     def setUp(self):
         self.request_factory = RequestFactory()
