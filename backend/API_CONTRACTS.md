@@ -109,6 +109,8 @@
 
   GET                     `/api/admin/properties/{id}/`               Деталі житла незалежно від статусу
 
+  GET                     `/api/admin/properties/{id}/bookings/`      Календар бронювань житла за період
+
   PATCH                   `/api/admin/properties/{id}/`               Зміна статусу житла
 
   DELETE                  `/api/admin/properties/{id}/`               Фізичне видалення об'єкта  з бази даних
@@ -2163,6 +2165,51 @@ GET /api/admin/properties/?status=NEW&property_type=HOUSE&owner=12&search=Lake&o
 Додатково повертаються `policy` з `checkout_instructions` (або `null`, якщо правил немає),
 `additional_information`, `categories`, `latitude`, `longitude`, `distance_from_city_center` та `updated_at`.
 Розширення GET не змінює відповіді PATCH і DELETE.
+
+### 10.5. GET `/api/admin/properties/{id}/bookings/` — календар бронювань
+
+Тільки для читання, доступ має авторизований користувач із роллю `ADMIN`.
+Вибірка охоплює всі номери конкретного житла незалежно від статусу житла або публікації номера.
+
+| Параметр | Обов'язковий | Значення |
+|---|---|---|
+| `date_from` | Так | Початок періоду включно, `YYYY-MM-DD` |
+| `date_to` | Так | Кінець періоду виключно, `YYYY-MM-DD` |
+| `status` | Ні | Один із `PENDING`, `CONFIRMED`, `REJECTED`, `CANCELLED`, `COMPLETED`, `NO_SHOW`. За замовчуванням усі статуси. |
+
+Потрібно виконати умову `date_from < date_to`. Бронювання потрапляє до результату за умови
+`check_in < date_to AND check_out > date_from`. Виїзд у день `date_from` або заїзд у день
+`date_to` не перетинає період. Відповідь зберігає фактичні дати бронювання, навіть коли вони
+виходять за межі запитаного періоду.
+
+```http
+GET /api/admin/properties/12/bookings/?date_from=2027-03-01&date_to=2027-04-01&status=CONFIRMED
+```
+
+Відповідь `200` містить масив за зростанням `check_in`, потім `id`. За відсутності збігів повертається `[]`.
+
+```json
+[
+  {
+    "id": 42,
+    "property_id": 12,
+    "rental_unit_id": 8,
+    "rental_unit_title": "Suite",
+    "guest": {"id": 17, "first_name": "Анна", "last_name": "Коваль"},
+    "check_in": "2027-02-28",
+    "check_out": "2027-03-02",
+    "guests": 2,
+    "status": "CONFIRMED",
+    "total_price": "200.00"
+  }
+]
+```
+
+- `400` — відсутня обов'язкова дата, некоректна дата, період або статус, невідомий чи повторений параметр.
+- `401` — користувач не автентифікований.
+- `403` — користувач не має ролі ADMIN.
+- `404` — житло з указаним ID не існує.
+- `405` — метод запису не підтримується.
 
 ## 11. Admin — адміністрування категорій
 

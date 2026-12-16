@@ -32,6 +32,7 @@ from accounts.views import (
 )
 from accounts.admin_views import AdminUserListAPIView, AdminUserUpdateAPIView
 from reviews.admin_views import AdminReviewListAPIView
+from bookings.admin_views import AdminPropertyBookingListAPIView
 
 from properties.admin_views import (
     AdminPropertyListAPIView,
@@ -66,6 +67,11 @@ urlpatterns = [
     path("api/admin/users/<int:pk>/", AdminUserUpdateAPIView.as_view(), name="admin-user-update"),
     path("api/admin/properties/", AdminPropertyListAPIView.as_view(), name="admin-property-list"),
     path("api/admin/properties/<int:pk>/", AdminPropertyUpdateAPIView.as_view(), name="admin-property-update"),
+    path(
+        "api/admin/properties/<int:pk>/bookings/",
+        AdminPropertyBookingListAPIView.as_view(),
+        name="admin-property-bookings",
+    ),
     path("api/admin/categories/", AdminCategoryListCreateAPIView.as_view(), name="admin-category-list-create"),
     path("api/admin/categories/<int:pk>/", AdminCategoryDetailAPIView.as_view(), name="admin-category-detail"),
     path("api/admin/collections/", AdminPropertyCollectionListCreateAPIView.as_view(), name="admin-collection-list-create"),
