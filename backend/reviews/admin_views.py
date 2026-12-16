@@ -5,16 +5,14 @@ from rest_framework.generics import ListAPIView
 
 from .models import Review
 from .permissions import IsProfileAdmin
-from .serializers import ReviewSerializer
+from .serializers import ReviewWithPropertySerializer
 
 
-class AdminReviewSerializer(ReviewSerializer):
+class AdminReviewSerializer(ReviewWithPropertySerializer):
     author = serializers.SerializerMethodField()
-    property_id = serializers.IntegerField(source="booking.rental_unit.property_id", read_only=True)
-    property_title = serializers.CharField(source="booking.rental_unit.property.title", read_only=True)
 
-    class Meta(ReviewSerializer.Meta):
-        fields = ReviewSerializer.Meta.fields + ["author", "property_id", "property_title"]
+    class Meta(ReviewWithPropertySerializer.Meta):
+        fields = ReviewWithPropertySerializer.Meta.fields + ["author"]
 
     def get_author(self, review):
         user = review.booking.user

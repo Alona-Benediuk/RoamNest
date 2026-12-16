@@ -15,8 +15,10 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from .storage import upload_review_image, delete_review_image
 from .models import Review, ReviewImage
 from .serializers import (
+    PublicReviewSerializer,
     ReviewSerializer,
     ReviewUpdateSerializer,
+    ReviewWithPropertySerializer,
 )
 from .permissions import IsProfileAdmin
 
@@ -76,16 +78,13 @@ class ReviewCreateAPIView(generics.CreateAPIView):
 
 
 class ReviewListAPIView(generics.ListAPIView):
-    serializer_class = ReviewSerializer
+    serializer_class = PublicReviewSerializer
     permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
         queryset = Review.objects.filter(
             status=Review.Status.APPROVED
         ).select_related(
-            "booking",
-            "booking__rental_unit",
-            "booking__rental_unit__property",
             "booking__user",
         ).prefetch_related("images")
 
@@ -283,15 +282,13 @@ class ReviewDetailAPIView(APIView):
 
 
 class MyReviewListAPIView(generics.ListAPIView):
-    serializer_class = ReviewSerializer
+    serializer_class = ReviewWithPropertySerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         return Review.objects.filter(
             booking__user=self.request.user
         ).select_related(
-            "booking",
-            "booking__rental_unit",
             "booking__rental_unit__property",
         ).prefetch_related("images")
 
