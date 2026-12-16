@@ -224,7 +224,7 @@ class AdminPropertyUpdateAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if set(request.data.keys()) != {"status"}:
+        if not isinstance(request.data, dict) or set(request.data.keys()) != {"status"}:
             return Response(
                 {"error": "Only status can be updated."},
                 status=status.HTTP_400_BAD_REQUEST,
