@@ -1296,7 +1296,13 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         return response
 
-    def test_hostel_guest_filter_uses_max_guests_not_bed_count(self):
+    def rooms(self, **params):
+        url = reverse("property-room-list-create", args=[self.property.pk])
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.data
+
+    def test_hostel_guest_filter_uses_bed_count_without_dates(self):
         self.property.property_type = Property.PropertyType.HOSTEL
         self.property.save(update_fields=["property_type"])
         self.unit.max_guests = 4
@@ -1305,7 +1311,8 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
 
         response = self.search_by_guest_count(3)
 
-        self.assertEqual([row["id"] for row in response.data], [self.property.pk])
+        self.assertEqual(response.data, [])
+        self.assertEqual(self.rooms(guests=3), [])
 
         self.unit.max_guests = 2
         self.unit.rooms_count = 4
@@ -1313,12 +1320,103 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
 
         response = self.search_by_guest_count(3)
 
+        self.assertEqual([row["id"] for row in response.data], [self.property.pk])
+        self.assertEqual(response.data[0]["rental_units"], self.rooms(guests=3))
+        limited = self.client.get(reverse("property-list"), {"guests": 3, "max_guests": 1})
+        self.assertEqual(limited.data, [])
+
+    def test_hostel_bed_search_and_rooms_use_peak_not_sum(self):
+        self.property.property_type = Property.PropertyType.HOSTEL
+        self.property.save(update_fields=["property_type"])
+        self.unit.room_type = "HOSTEL_BED"
+        self.unit.max_guests = 1
+        self.unit.rooms_count = 5
+        self.unit.save(update_fields=["room_type", "max_guests", "rooms_count"])
+        middle = self.start + timedelta(days=1)
+        end = middle + timedelta(days=1)
+        self.add_booking(self.start, middle, guests=2, booking_status=Booking.Status.CONFIRMED)
+        self.add_booking(middle, end, guests=2)
+        dates = {"check_in": self.start.isoformat(), "check_out": end.isoformat()}
+
+        available = self.search(self.start, end, guests=3)
+        rooms = self.rooms(**dates, guests=3)
+        self.assertEqual([room["id"] for room in rooms], [self.unit.pk])
+        self.assertEqual(available.data[0]["rental_units"], rooms)
+        self.assertEqual(self.search(self.start, end, guests=4).data, [])
+        self.assertEqual(self.rooms(**dates, guests=4), [])
+
+    def test_price_guests_and_dates_must_match_the_same_unit(self):
+        end = self.start + timedelta(days=1)
+        self.add_booking(self.start, end)
+        self.add_booking(self.start, end)
+        for price, capacity in ((50, 1), (200, 4)):
+            RentalUnit.objects.create(
+                property=self.property, title="Other", room_type="ROOM", price_per_night=price,
+                max_guests=capacity, is_published=True,
+            )
+        params = {"check_in": self.start.isoformat(), "check_out": end.isoformat(), "guests": 2}
+        response = self.client.get(reverse("property-list"), {**params, "max_price": 100})
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, [])
+        rooms = self.rooms(**params)
+        self.assertEqual([Decimal(room["price_per_night"]) for room in rooms], [Decimal("200")])
+
+    def test_rooms_without_filters_and_with_dates_only(self):
+        end = self.start + timedelta(days=1)
+        self.add_booking(self.start, end)
+        self.add_booking(self.start, end)
+        RentalUnit.objects.create(
+            property=self.property, title="Hidden", room_type="ROOM", price_per_night=50,
+            max_guests=4, is_published=False,
+        )
+        self.assertEqual([room["id"] for room in self.rooms()], [self.unit.pk])
+        self.assertEqual(self.rooms(check_in=self.start.isoformat(), check_out=end.isoformat()), [])
+        adjacent = self.rooms(check_in=end.isoformat(), check_out=(end + timedelta(days=1)).isoformat())
+        self.assertEqual([room["id"] for room in adjacent], [self.unit.pk])
+
+    def test_rooms_and_catalog_reject_invalid_stay_params(self):
+        rooms_url = reverse("property-room-list-create", args=[self.property.pk])
+        start = self.start.isoformat()
+        end = (self.start + timedelta(days=1)).isoformat()
+        for params in (
+            {"check_in": start}, {"check_out": end},
+            {"check_in": start, "check_out": start}, {"check_in": end, "check_out": start},
+            {"check_in": self.start.strftime("%Y%m%d"), "check_out": end},
+            {"check_in": start, "check_out": "invalid"},
+            {"check_in": (timezone.localdate() - timedelta(days=1)).isoformat(), "check_out": end},
+            {"guests": 0}, {"guests": -1}, {"guests": "1.5"}, {"guests": ""}, {"guests": "abc"},
+        ):
+            with self.subTest(params=params):
+                rooms = self.client.get(rooms_url, params)
+                catalog = self.client.get(reverse("property-list"), params)
+                self.assertEqual(rooms.status_code, 400)
+                self.assertEqual(catalog.status_code, 400)
+                self.assertEqual(rooms.data, catalog.data)
+
+    def test_rooms_public_visibility_is_the_same_for_all_roles(self):
+        admin = User.objects.create_user(username="rooms_admin", email="rooms-admin@example.com")
+        Profile.objects.create(user=admin, role=Profile.Role.ADMIN)
+        url = reverse("property-room-list-create", args=[self.property.pk])
+        RentalUnit.objects.create(
+            property=self.property, title="Draft", room_type="ROOM", price_per_night=40,
+            max_guests=4, is_published=False,
+        )
+        for user in (None, self.guest, self.property.owner, admin):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual([room["id"] for room in self.rooms(guests=2)], [self.unit.pk])
+        Property.objects.filter(pk=self.property.pk).update(status=Property.Status.INACTIVE)
+        for user in (None, self.guest, self.property.owner, admin):
+            self.client.force_authenticate(user)
+            self.assertEqual(self.client.get(url, {"guests": 2}).status_code, 404)
 
     def test_guest_filter_uses_max_guests_for_other_property_types(self):
         for property_type in (
             Property.PropertyType.HOTEL,
             Property.PropertyType.APARTMENT,
+            Property.PropertyType.HOUSE,
+            Property.PropertyType.ROOM,
+            Property.PropertyType.VILLA,
         ):
             with self.subTest(property_type=property_type):
                 self.property.property_type = property_type
@@ -1330,6 +1428,7 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
                 response = self.search_by_guest_count(3)
 
                 self.assertEqual(response.data, [])
+                self.assertEqual(self.rooms(guests=3), [])
 
                 self.unit.max_guests = 4
                 self.unit.rooms_count = 1
@@ -1341,6 +1440,7 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
                     [row["id"] for row in response.data],
                     [self.property.pk],
                 )
+                self.assertEqual(response.data[0]["rental_units"], self.rooms(guests=3))
 
     def test_hotel_search_uses_peak_and_includes_earlier_active_stay(self):
         self.add_booking(
