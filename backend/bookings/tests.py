@@ -27,6 +27,114 @@ from .admin import BookingAdmin
 from .expiration import PENDING_BOOKING_TIMEOUT
 
 
+class AdminBookingCalendarTests(APITestCase):
+    def setUp(self):
+        self.admin = self.create_user("admin", Profile.Role.ADMIN)
+        self.owner = self.create_user("owner", Profile.Role.OWNER)
+        self.guest = self.create_user("guest", Profile.Role.USER)
+        self.home = Property.objects.create(owner=self.owner, title="Lake", property_type="HOTEL")
+        self.unit = self.create_unit(self.home)
+        self.url = reverse("admin-property-bookings", args=[self.home.pk])
+        self.period = {"date_from": "2027-03-10", "date_to": "2027-03-20"}
+        self.client.force_authenticate(self.admin)
+
+    def create_user(self, name, role):
+        user = User.objects.create_user(
+            username=f"calendar_{name}", email=f"calendar_{name}@example.com",
+            first_name="Anna", last_name="Smith",
+        )
+        Profile.objects.create(user=user, role=role)
+        return user
+
+    def create_unit(self, home):
+        return RentalUnit.objects.create(
+            property=home, title="Suite", room_type="private", price_per_night=100, max_guests=2,
+        )
+
+    def book(self, start, end, state=Booking.Status.CONFIRMED, unit=None):
+        return Booking.objects.create(
+            user=self.guest, rental_unit=unit or self.unit, guests=2, status=state,
+            check_in=date(2027, 3, start), check_out=date(2027, 3, end),
+            price_per_night=100, total_price=100 * (end - start),
+        )
+
+    def test_admin_only_and_read_only(self):
+        self.assertEqual(self.client.get(self.url, self.period).status_code, 200)
+        for method in ("post", "patch", "put", "delete"):
+            self.assertEqual(getattr(self.client, method)(self.url).status_code, 405)
+        for user, expected in ((None, 401), (self.guest, 403), (self.owner, 403)):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get(self.url, self.period).status_code, expected)
+
+    def test_missing_property(self):
+        url = reverse("admin-property-bookings", args=[0])
+        self.assertEqual(self.client.get(url, self.period).status_code, 404)
+
+    def test_only_requested_property_regardless_of_status(self):
+        other = Property.objects.create(owner=self.owner, title="Hill", property_type="HOUSE")
+        self.book(11, 12, unit=self.create_unit(other))
+        self.assertEqual(self.client.get(self.url, self.period).data, [])
+        first = self.book(11, 12)
+        second = self.book(13, 14, unit=self.create_unit(self.home))
+        for state in Property.Status.values:
+            with self.subTest(state=state):
+                Property.objects.filter(pk=self.home.pk).update(status=state)
+                response = self.client.get(self.url, self.period)
+                self.assertEqual([row["id"] for row in response.data], [first.pk, second.pk])
+
+    def test_overlap_boundaries_and_ordering(self):
+        self.book(5, 10)
+        self.book(20, 23)
+        right = self.book(19, 21)
+        inside = self.book(12, 14)
+        same_start = self.book(12, 13)
+        exact = self.book(10, 20)
+        left = self.book(9, 11)
+        spanning = self.book(8, 22)
+        response = self.client.get(self.url, self.period)
+        self.assertEqual(
+            [row["id"] for row in response.data],
+            [spanning.pk, left.pk, exact.pk, inside.pk, same_start.pk, right.pk],
+        )
+
+    def test_all_booking_statuses_and_filter(self):
+        bookings = [self.book(11, 12, state) for state in Booking.Status.values]
+        response = self.client.get(self.url, self.period)
+        self.assertEqual([row["status"] for row in response.data], Booking.Status.values)
+        for booking in bookings:
+            with self.subTest(state=booking.status):
+                response = self.client.get(self.url, {**self.period, "status": booking.status})
+                self.assertEqual([row["id"] for row in response.data], [booking.pk])
+
+    def test_invalid_parameters(self):
+        for params in (
+            {}, {"date_from": "2027-03-10"}, {"date_to": "2027-03-20"},
+            {**self.period, "date_from": ""}, {**self.period, "date_from": "2027-02-29"},
+            {**self.period, "date_to": "20270320"}, {**self.period, "date_from": "2027-3-1"},
+            {**self.period, "date_to": "2027-03-10"}, {**self.period, "date_to": "2027-03-09"},
+            {**self.period, "status": ""}, {**self.period, "status": "INVALID"},
+            {**self.period, "status": ["PENDING", "CONFIRMED"]}, {**self.period, "unknown": "1"},
+        ):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get(self.url, params).status_code, 400)
+
+    def test_response_fields_and_constant_query_count(self):
+        booking = self.book(10, 12)
+        self.book(13, 15, unit=self.create_unit(self.home))
+        # Permission, property existence, bookings with guests and rental units.
+        with self.assertNumQueries(3):
+            response = self.client.get(self.url, self.period)
+        self.assertEqual(len(response.data), 2)
+        self.assertEqual(response.data[0], {
+            "id": booking.pk, "property_id": self.home.pk,
+            "rental_unit_id": self.unit.pk, "rental_unit_title": "Suite",
+            "guest": {"id": self.guest.pk, "first_name": "Anna", "last_name": "Smith"},
+            "check_in": "2027-03-10", "check_out": "2027-03-12", "guests": 2,
+            "status": "CONFIRMED", "total_price": "200.00",
+        })
+
+
 class MaximumOccupancyUnitTests(SimpleTestCase):
     def test_sweep_line_clips_earlier_booking_at_request_start(self):
         bookings = [
