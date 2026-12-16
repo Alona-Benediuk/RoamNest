@@ -148,6 +148,19 @@ class AdminUserReadTests(TestCase):
             self.assertNotIn(key, data)
         self.assertEqual(self.client.get(reverse("admin-user-update", args=[0])).status_code, 404)
 
+    def test_patch_rejects_non_string_roles(self):
+        for role in ([], {}):
+            with self.subTest(role=role):
+                response = self.client.patch(
+                    self.detail_url(self.owner), {"role": role, "is_active": False}, format="json",
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(response.data, {"detail": "Invalid role."})
+                self.owner.refresh_from_db()
+                self.assertEqual(self.owner.profile.role, Profile.Role.OWNER)
+                self.assertTrue(self.owner.is_active)
+                self.assertFalse(self.owner.is_staff)
+
     def test_patch_contract_and_admin_protection(self):
         url = self.detail_url(self.guest)
         response = self.client.patch(url, {"role": "OWNER", "is_active": True}, format="json")

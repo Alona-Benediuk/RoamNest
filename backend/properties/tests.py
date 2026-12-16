@@ -143,6 +143,16 @@ class AdminPropertyReadTests(APITestCase):
         self.assertIsNone(hotel["average_rating"])
         self.assertEqual(hotel["active_bookings_count"], 0)
 
+    def test_patch_rejects_json_array(self):
+        original_status = self.home.status
+        original_updated_at = self.home.updated_at
+        response = self.client.patch(self.detail, [1], format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data, {"error": "Only status can be updated."})
+        self.home.refresh_from_db()
+        self.assertEqual(self.home.status, original_status)
+        self.assertEqual(self.home.updated_at, original_updated_at)
+
     def test_patch_keeps_status_only_contract(self):
         self.assertEqual(self.client.patch(self.detail, {"title": "Changed"}, format="json").status_code, 400)
         response = self.client.patch(self.detail, {"status": "PUBLISHED"}, format="json")

@@ -169,7 +169,7 @@ class AdminUserUpdateAPIView(APIView):
                 choice[0] for choice in Profile.Role.choices
             }
 
-            if role not in allowed_roles:
+            if not isinstance(role, str) or role not in allowed_roles:
                 return Response(
                     {"detail": "Invalid role."},
                     status=status.HTTP_400_BAD_REQUEST,
