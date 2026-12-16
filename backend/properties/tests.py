@@ -24,6 +24,7 @@ from payments.models import PaymentMethod
 from properties.models import (
     CheckoutInstruction,
     Property,
+    PropertyCollection,
     PropertyImage,
     PropertyPolicy,
     RentalUnit,
@@ -2253,6 +2254,64 @@ class PropertyCoordinateValidationAPITests(APITestCase):
                 self.assertIn("longitude", response.data)
 
 
+class PublicPropertyVisibilityTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="host", email="visibility-host@example.com")
+        self.admin = User.objects.create_user(username="admin", email="visibility-admin@example.com")
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER)
+        Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
+        self.collection = PropertyCollection.objects.create(name="Popular", slug="popular")
+        self.empty = self.create_home("Empty")
+        self.hidden = self.create_home("Hidden")
+        self.create_unit(self.hidden, 10, False)
+        self.visible = self.create_home("Visible")
+        self.create_unit(self.visible, 5, False)
+        self.first = self.create_unit(self.visible, 100, True)
+        self.second = self.create_unit(self.visible, 150, True)
+
+    def create_home(self, title):
+        home = Property.objects.create(
+            owner=self.owner, title=title, property_type="HOTEL", status=Property.Status.PUBLISHED,
+        )
+        self.collection.properties.add(home)
+        return home
+
+    def create_unit(self, home, price, published):
+        return RentalUnit.objects.create(
+            property=home, title="Room", price_per_night=price, max_guests=2,
+            room_type="private", is_published=published,
+        )
+
+    def test_catalog_and_collections_require_published_units_without_duplicates(self):
+        catalog = self.client.get(reverse("property-list")).data
+        collection = self.client.get(reverse("collection-list")).data[0]["properties"]
+        for rows in (catalog, collection):
+            self.assertEqual([row["id"] for row in rows], [self.visible.pk])
+            self.assertEqual([unit["id"] for unit in rows[0]["rental_units"]], [self.first.pk, self.second.pk])
+
+    def test_price_filters_and_ordering_ignore_unpublished_units(self):
+        cheaper = self.create_home("Cheaper")
+        self.create_unit(cheaper, 80, True)
+        url = reverse("property-list")
+        rows = self.client.get(url, {"ordering": "price"}).data
+        self.assertEqual([row["id"] for row in rows], [cheaper.pk, self.visible.pk])
+        rows = self.client.get(url, {"min_price": 120, "ordering": "-price"}).data
+        self.assertEqual([row["id"] for row in rows], [self.visible.pk])
+        self.assertEqual([unit["id"] for unit in rows[0]["rental_units"]], [self.second.pk])
+        self.assertEqual(self.client.get(url, {"max_price": 20}).data, [])
+
+    def test_owner_and_admin_keep_access_to_empty_and_unpublished_units(self):
+        for user, route in ((self.owner, "owner-property-list"), (self.admin, "admin-property-list")):
+            with self.subTest(route=route):
+                self.client.force_authenticate(user)
+                response = self.client.get(reverse(route))
+                self.assertEqual(response.status_code, 200)
+                rows = {row["id"]: row for row in response.data}
+                self.assertEqual(rows[self.empty.pk]["rental_units"], [])
+                self.assertFalse(rows[self.hidden.pk]["rental_units"][0]["is_published"])
+                self.assertEqual(len(rows[self.visible.pk]["rental_units"]), 3)
+
+
 class PropertyListQueryCountTests(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
@@ -2271,6 +2330,10 @@ class PropertyListQueryCountTests(APITestCase):
             address="1 Test Street",
             city="Kyiv",
             status=Property.Status.PUBLISHED,
+        )
+        RentalUnit.objects.create(
+            property=property_obj, title="Room", room_type="private", max_guests=2,
+            price_per_night=100, is_published=True,
         )
         policy = PropertyPolicy.objects.create(property=property_obj)
         CheckoutInstruction.objects.create(
@@ -2300,7 +2363,8 @@ class PropertyListQueryCountTests(APITestCase):
             self.capture_list_query_count()
         )
 
-        self.assertEqual(one_property_query_count, 7)
+        # Published units also prefetch their amenities and images.
+        self.assertEqual(one_property_query_count, 9)
         self.assertEqual(one_property_query_count, many_properties_query_count)
         self.assertEqual(len(one_property_response.data), 1)
         self.assertEqual(len(many_properties_response.data), 5)
