@@ -31,6 +31,123 @@ from properties.models import (
 from properties.admin import RentalUnitAdminForm, RentalUnitInlineFormSet
 from properties.geocoding import AddressNotFoundError, GeocodingServiceError
 from properties.storage import StorageError
+from reviews.models import Review
+
+
+class AdminPropertyReadTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="admin", email="admin@example.com")
+        self.guest = User.objects.create_user(username="guest", email="guest@example.com")
+        self.owner = User.objects.create_user(
+            username="host", first_name="Anna", last_name="Melnyk", email="host@example.com",
+        )
+        Profile.objects.create(user=self.admin, role=Profile.Role.ADMIN)
+        Profile.objects.create(user=self.guest, role=Profile.Role.USER)
+        Profile.objects.create(user=self.owner, role=Profile.Role.OWNER, phone="123")
+        self.home = Property.objects.create(
+            owner=self.owner, title="Lake House", country="Ukraine", property_type="HOUSE",
+            additional_information="Parking",
+        )
+        other = User.objects.create_user(username="other", email="other@example.com")
+        Profile.objects.create(user=other, role=Profile.Role.OWNER)
+        self.hotel = Property.objects.create(
+            owner=other, title="Alpine", country="Austria", property_type="HOTEL", status="PUBLISHED",
+        )
+        self.url = reverse("admin-property-list")
+        self.detail = reverse("admin-property-update", args=[self.home.pk])
+        self.client.force_authenticate(self.admin)
+
+    def test_list_and_detail_require_admin(self):
+        for user, expected in ((None, 401), (self.guest, 403), (self.owner, 403)):
+            self.client.force_authenticate(user)
+            for url in (self.url, self.detail):
+                with self.subTest(user=user, url=url):
+                    self.assertEqual(self.client.get(url).status_code, expected)
+
+    def test_filters_search_and_ordering(self):
+        home, hotel = self.home.pk, self.hotel.pk
+        for params, expected in [
+            ({}, [home, hotel]),
+            ({"status": "NEW"}, [home]),
+            ({"property_type": "HOTEL"}, [hotel]),
+            ({"owner": self.owner.pk}, [home]),
+            ({"owner": self.owner.pk, "status": "PUBLISHED"}, []),
+            ({"ordering": "title"}, [hotel, home]),
+            ({"ordering": "-id"}, [hotel, home]),
+            *[({"search": term}, [home]) for term in ("lake", str(home), "anna", "MELNYK", "Anna Melnyk", "ukra")],
+        ]:
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item["id"] for item in response.data], expected)
+
+    def test_invalid_parameters(self):
+        for key, value in [
+            ("status", "INVALID"), ("property_type", "INVALID"), ("owner", 0),
+            ("owner", "abc"), ("owner", ""), ("ordering", "owner__email"), ("ordering", "-unknown"),
+        ]:
+            with self.subTest(key=key, value=value):
+                response = self.client.get(self.url, {key: value})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(key, response.data)
+
+    def test_detail_all_statuses_and_missing_property(self):
+        PropertyImage.objects.create(property=self.home, image_url="https://example.com/home.jpg")
+        policy = PropertyPolicy.objects.create(property=self.home, minimum_age=21)
+        CheckoutInstruction.objects.create(policy=policy, title="Leave keys")
+        for state in Property.Status.values:
+            self.home.status = state
+            self.home.save(update_fields=["status"])
+            response = self.client.get(self.detail)
+            self.assertEqual(response.status_code, 200)
+            data = response.data
+            self.assertEqual(data["status"], state)
+            self.assertEqual(data["owner"], self.owner.pk)
+            self.assertEqual(data["owner_details"]["phone"], "123")
+            self.assertEqual(data["owner_details"]["email"], self.owner.email)
+            self.assertTrue(data["created_at"])
+            self.assertEqual(data["additional_information"], "Parking")
+            self.assertEqual(data["policy"]["minimum_age"], 21)
+            self.assertEqual(data["policy"]["checkout_instructions"][0]["title"], "Leave keys")
+            self.assertEqual(len(data["images"]), 1)
+            self.assertEqual(data["amenities"], [])
+            self.assertEqual(data["rental_units"], [])
+        self.assertEqual(self.client.get(reverse("admin-property-update", args=[0])).status_code, 404)
+
+    def test_approved_average_and_active_bookings(self):
+        unit = RentalUnit.objects.create(
+            property=self.home, title="Room", room_type="double", max_guests=2, price_per_night=100,
+        )
+        today = timezone.localdate()
+        for state, review_status, score in [
+            ("COMPLETED", "APPROVED", 8), ("COMPLETED", "APPROVED", 9),
+            ("COMPLETED", "REJECTED", 1), ("COMPLETED", "PENDING", 2),
+            ("CONFIRMED", None, None), ("PENDING", None, None), ("CANCELLED", None, None),
+            ("PENDING", None, None),
+        ]:
+            booking = Booking.objects.create(
+                user=self.guest, rental_unit=unit, status=state, guests=1,
+                check_in=today, check_out=today + timedelta(days=1), price_per_night=100, total_price=100,
+            )
+            if review_status:
+                Review.objects.create(
+                    booking=booking, status=review_status, overall_rating=score, cleanliness=8, location=8, amenities=8,
+                )
+        Booking.objects.filter(pk=booking.pk).update(created_at=timezone.now() - timedelta(hours=49))
+        home, hotel = self.client.get(self.url).data
+        for data in (home, self.client.get(self.detail).data):
+            self.assertEqual(data["average_rating"], 8.5)
+            self.assertEqual(data["active_bookings_count"], 2)
+            self.assertEqual(data["rental_units"][0]["id"], unit.pk)
+        self.assertIsNone(hotel["average_rating"])
+        self.assertEqual(hotel["active_bookings_count"], 0)
+
+    def test_patch_keeps_status_only_contract(self):
+        self.assertEqual(self.client.patch(self.detail, {"title": "Changed"}, format="json").status_code, 400)
+        response = self.client.patch(self.detail, {"status": "PUBLISHED"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "PUBLISHED")
+        self.assertNotIn("owner_details", response.data)
 
 
 class RentalUnitCapacityUpdateAPITests(APITestCase):

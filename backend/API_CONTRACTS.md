@@ -103,6 +103,8 @@
 
   GET                     `/api/admin/properties/`                    Усі об'єкти житла з бази PostgreSQL
 
+  GET                     `/api/admin/properties/{id}/`               Деталі житла незалежно від статусу
+
   PATCH                   `/api/admin/properties/{id}/`               Зміна статусу житла
 
   DELETE                  `/api/admin/properties/{id}/`               Фізичне видалення об'єкта  з бази даних
@@ -2043,6 +2045,35 @@ lock за ID Property. Він серіалізує бронювання різн
 - `rental_units`;
 - `images`.
 
+Додаткові поля кожного елемента GET
+
+| Поле | Значення |
+|---|---|
+| `owner_details` | Об'єкт з полями `id`, `first_name`, `last_name`, `email`, `phone`, `avatar`. Поле `owner` зберігає числовий ID. |
+| `created_at` | Дата й час створення житла у форматі ISO 8601 |
+| `average_rating` | Середнє `overall_rating` відгуків `APPROVED` за всіма номерами або `null`, якщо таких відгуків немає |
+| `active_bookings_count` | Кількість `CONFIRMED` і непрострочених `PENDING` за всіма номерами за правилом `active_booking_condition()`. Для `PENDING` з моменту створення має минути менше ніж 48 годин. |
+
+Необов'язкові параметри списку можна поєднувати. Кожен приймає одне значення.
+
+| Параметр | Значення |
+|---|---|
+| `status` | `NEW`, `PUBLISHED`, `INACTIVE` |
+| `property_type` | `APARTMENT`, `HOUSE`, `ROOM`, `HOTEL`, `HOSTEL`, `VILLA` |
+| `owner` | Додатний цілий ID власника |
+| `search` | Частина назви, країни, імені чи прізвища власника або повного імені у порядку «ім'я прізвище» без урахування регістру. Числовий запит також шукає точний ID житла. |
+| `ordering` | `id` (типово), `title`, `created_at`, `status`, `property_type`, `country`, `city`, `owner` (ID). Префікс `-` задає спадання. За рівних значень порядок визначає ID житла за зростанням. |
+
+Приклад запиту
+
+```http
+GET /api/admin/properties/?status=NEW&property_type=HOUSE&owner=12&search=Lake&ordering=-created_at
+```
+
+Успішна відповідь `200` містить масив, порожній за відсутності збігів.
+Некоректні значення фільтрів або сортування повертають `400` з помилкою за назвою параметра.
+Для обох GET потрібна автентифікація (`401`) та роль `ADMIN` (`403` для інших ролей).
+
 ### 10.2. PATCH `/api/admin/properties/{id}/`
 
 Зміна статусу оголошення.
@@ -2080,6 +2111,15 @@ lock за ID Property. Він серіалізує бронювання різн
 - `409 Conflict` — об'єкт має пов'язані бронювання, тому видалення заборонено.
 - `401 Unauthorized` — користувач не авторизований.
 - `403 Forbidden` — недостатньо прав адміністратора.
+
+### 10.4. GET `/api/admin/properties/{id}/`
+
+Повертає один об'єкт у будь-якому статусі (`200`) або `404`, якщо його немає.
+Відповідь містить усі поля елемента списку з розділу 10.1, включно з
+`images`, `rental_units`, `amenities` і контактами власника в `owner_details`.
+Додатково повертаються `policy` з `checkout_instructions` (або `null`, якщо правил немає),
+`additional_information`, `categories`, `latitude`, `longitude`, `distance_from_city_center` та `updated_at`.
+Розширення GET не змінює відповіді PATCH і DELETE.
 
 ## 11. Admin — адміністрування категорій
 
