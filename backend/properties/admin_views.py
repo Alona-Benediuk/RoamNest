@@ -1,12 +1,18 @@
 import logging
 
 from django.db import transaction
+from django.db.models import Avg, Count, Q, Value
+from django.db.models.functions import Concat
+from django.shortcuts import get_object_or_404
 
 from rest_framework import status, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.admin_views import IsAdminUser
+from bookings.expiration import active_booking_condition
+from bookings.models import Booking
+from reviews.models import Review
 
 from .models import Property, Category, PropertyCollection, PropertyImage
 from .storage import delete_file
@@ -14,6 +20,7 @@ from .serializers import (
     AmenitySerializer,
     RentalUnitSerializer,
     PropertyImageSerializer,
+    PropertyPolicySerializer,
     CategorySerializer,
 )
 
@@ -55,6 +62,54 @@ class AdminPropertySerializer(serializers.ModelSerializer):
             "rental_units",
             "images",
         ]
+
+
+class AdminPropertyReadSerializer(AdminPropertySerializer):
+    owner_details = serializers.SerializerMethodField()
+    average_rating = serializers.FloatField(read_only=True, allow_null=True)
+    active_bookings_count = serializers.IntegerField(read_only=True)
+
+    class Meta(AdminPropertySerializer.Meta):
+        fields = AdminPropertySerializer.Meta.fields + [
+            "owner_details", "created_at", "average_rating", "active_bookings_count",
+        ]
+
+    def get_owner_details(self, obj):
+        owner = obj.owner
+        profile = getattr(owner, "profile", None)
+        return {
+            "id": owner.pk,
+            "first_name": owner.first_name,
+            "last_name": owner.last_name,
+            "email": owner.email,
+            "phone": profile.phone if profile else "",
+            "avatar": profile.avatar if profile else "",
+        }
+
+
+class AdminPropertyDetailSerializer(AdminPropertyReadSerializer):
+    policy = PropertyPolicySerializer(read_only=True, allow_null=True)
+    categories = CategorySerializer(many=True, read_only=True)
+
+    class Meta(AdminPropertyReadSerializer.Meta):
+        fields = AdminPropertyReadSerializer.Meta.fields + [
+            "policy", "additional_information", "categories", "latitude", "longitude",
+            "distance_from_city_center", "updated_at",
+        ]
+
+
+ORDERING_FIELDS = ("id", "title", "created_at", "status", "property_type", "country", "city", "owner")
+
+
+class AdminPropertyQuerySerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=Property.Status.choices, required=False)
+    property_type = serializers.ChoiceField(choices=Property.PropertyType.choices, required=False)
+    owner = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    search = serializers.CharField(allow_blank=True, required=False)
+    ordering = serializers.ChoiceField(
+        choices=[prefix + field for field in ORDERING_FIELDS for prefix in ("", "-")],
+        default="id",
+    )
 
 
 class AdminCategorySerializer(serializers.ModelSerializer):
@@ -110,12 +165,41 @@ def get_admin_property_queryset():
     )
 
 
+def get_admin_property_read_queryset():
+    active_ids = Booking.objects.filter(active_booking_condition()).values("pk")
+    return get_admin_property_queryset().select_related("owner__profile").annotate(
+        average_rating=Avg(
+            "rental_units__bookings__review__overall_rating",
+            filter=Q(rental_units__bookings__review__status=Review.Status.APPROVED),
+        ),
+        active_bookings_count=Count(
+            "rental_units__bookings",
+            filter=Q(rental_units__bookings__pk__in=active_ids),
+        ),
+    )
+
+
 class AdminPropertyListAPIView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        properties = get_admin_property_queryset()
-        serializer = AdminPropertySerializer(properties, many=True)
+        query = AdminPropertyQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        filters = dict(query.validated_data)
+        ordering = filters.pop("ordering")
+        search = filters.pop("search", "")
+        properties = get_admin_property_read_queryset().filter(**filters)
+        if search:
+            properties = properties.alias(
+                owner_name=Concat("owner__first_name", Value(" "), "owner__last_name"),
+            )
+            match = Q(title__icontains=search) | Q(country__icontains=search) | Q(owner_name__icontains=search)
+            if search.isdecimal() and len(search) <= 19 and int(search) < 2**63:
+                match |= Q(pk=int(search))
+            properties = properties.filter(match)
+
+        properties = properties.order_by(ordering, "id")
+        serializer = AdminPropertyReadSerializer(properties, many=True)
 
         return Response(
             serializer.data,
@@ -125,6 +209,13 @@ class AdminPropertyListAPIView(APIView):
 
 class AdminPropertyUpdateAPIView(APIView):
     permission_classes = [IsAdminUser]
+
+    def get(self, request, pk):
+        properties = get_admin_property_read_queryset().select_related("policy").prefetch_related(
+            "policy__checkout_instructions", "categories",
+        )
+        property_obj = get_object_or_404(properties, pk=pk)
+        return Response(AdminPropertyDetailSerializer(property_obj).data)
 
     def patch(self, request, pk):
         if not request.data:
