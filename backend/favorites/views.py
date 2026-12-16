@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from properties.models import Property
+from properties.querysets import public_property_prefetches, published_units
 
 from .models import Favorite
 from .serializers import FavoriteSerializer
@@ -23,6 +24,7 @@ class FavoriteListAPIView(APIView):
             Favorite.objects
             .filter(user=request.user, property__status="PUBLISHED")
             .select_related("property")
+            .prefetch_related(*public_property_prefetches(published_units(), prefix="property__"))
         )
 
         serializer = FavoriteSerializer(favorites, many=True)
@@ -39,7 +41,7 @@ class PropertyFavoriteAPIView(APIView):
 
     def post(self, request, pk):
         property_obj = get_object_or_404(
-            Property,
+            Property.objects.prefetch_related(*public_property_prefetches(published_units())),
             pk=pk,
             status="PUBLISHED",
         )
@@ -49,6 +51,8 @@ class PropertyFavoriteAPIView(APIView):
             property=property_obj,
         )
 
+        # An existing favorite may have been loaded without its prefetched property.
+        favorite.property = property_obj
         serializer = FavoriteSerializer(favorite)
 
         return Response(

@@ -1,10 +1,11 @@
-from django.db.models import Prefetch
+from django.db.models import Exists, OuterRef, Prefetch
 
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ..models import PropertyCollection, Property, RentalUnit
+from ..models import PropertyCollection, Property
+from ..querysets import public_property_prefetches, published_units
 from ..serializers import PropertyCollectionSerializer
 
 
@@ -12,24 +13,11 @@ class PropertyCollectionListAPIView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        published_units = RentalUnit.objects.filter(
-            is_published=True
-        ).prefetch_related(
-            "amenities",
-            "images",
-        )
-
+        units = published_units()
         published_properties = Property.objects.filter(
-            status=Property.Status.PUBLISHED
-        ).prefetch_related(
-            Prefetch(
-                "rental_units",
-                queryset=published_units,
-            ),
-            "amenities",
-            "images",
-            "categories",
-        )
+            Exists(units.filter(property_id=OuterRef("pk"))),
+            status=Property.Status.PUBLISHED,
+        ).prefetch_related(*public_property_prefetches(units))
 
         collections = (
             PropertyCollection.objects

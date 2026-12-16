@@ -23,6 +23,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ..models import Amenity, Category, Property, RentalUnit
+from ..querysets import public_property_prefetches, published_units
 from ..geocoding import (
     get_city_center_coordinates,
     calculate_distance,
@@ -519,7 +520,7 @@ class PropertyListAPIView(APIView):
             )
 
         # Базовий запит до опублікованих одиниць оренди.
-        rental_unit_query = RentalUnit.objects.filter(is_published=True)
+        rental_unit_query = published_units()
 
         if guests_count is not None:
             rental_unit_query = rental_unit_query.filter(
@@ -580,23 +581,9 @@ class PropertyListAPIView(APIView):
 
         # Усі цінові фільтри та фільтри місткості
         # мають відповідати одній одиниці оренди.
-        rental_unit_filters_used = (
-            any(
-                value is not None
-                for value in (
-                    guests_count,
-                    max_guests_count,
-                    minimum,
-                    maximum,
-                )
-            )
-            or dates_filter_used
+        properties = properties.filter(
+            Exists(rental_unit_query.filter(property_id=OuterRef("pk")))
         )
-
-        if rental_unit_filters_used:
-            properties = properties.filter(
-                rental_units__in=rental_unit_query
-            )
 
         # Фільтр за всіма вказаними зручностями житла.
         if amenities:
@@ -629,20 +616,8 @@ class PropertyListAPIView(APIView):
             )
 
         # У відповіді повертаємо опубліковані одиниці оренди.
-        rental_unit_query = rental_unit_query.order_by("id").prefetch_related(
-            "amenities",
-            "images",
-        )
-
         properties = properties.prefetch_related(
-            Prefetch(
-                "rental_units",
-                queryset=rental_unit_query,
-            ),
-            "amenities",
-            "images",
-            "categories",
-            "policy__checkout_instructions",
+            *public_property_prefetches(rental_unit_query)
         ).distinct()
 
         serializer = PropertyListSerializer(properties, many=True)
