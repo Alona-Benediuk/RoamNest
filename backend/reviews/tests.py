@@ -99,6 +99,107 @@ class ReviewAPITests(APITestCase):
             status=status,
         )
 
+    def test_admin_review_list_requires_admin(self):
+        for user, expected in ((None, 401), (self.user, 403), (self.owner, 403), (self.admin, 200)):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get("/api/admin/reviews/").status_code, expected)
+
+    @patch("reviews.serializers.get_signed_url", return_value="https://example.com/review.jpg")
+    def test_admin_review_data_and_query_count(self, signed_url):
+        self.user.first_name = "Anna"
+        self.user.last_name = "Smith"
+        self.user.save(update_fields=["first_name", "last_name"])
+        Profile.objects.filter(user=self.user).update(avatar="https://example.com/avatar.jpg")
+        pending = self.create_review()
+        ReviewImage.objects.create(review=pending, image_key="reviews/photo.jpg")
+        self.create_review(self.make_booking(self.other_user), Review.Status.APPROVED)
+        self.create_review(self.make_booking(self.user), Review.Status.REJECTED)
+        self.client.force_authenticate(self.admin)
+        # One permission check, one joined review query and one image prefetch.
+        with self.assertNumQueries(3):
+            response = self.client.get("/api/admin/reviews/?ordering=id")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["status"] for row in response.data], ["PENDING", "APPROVED", "REJECTED"])
+        row = response.data[0]
+        self.assertEqual(row["author"], {
+            "id": self.user.pk, "first_name": "Anna", "last_name": "Smith",
+            "avatar": "https://example.com/avatar.jpg",
+        })
+        self.assertEqual(row["property_id"], self.property.pk)
+        self.assertEqual(row["property_title"], self.property.title)
+        self.assertEqual(row["booking"], self.booking.pk)
+        for key in ("id", "overall_rating", "cleanliness", "location", "amenities", "comment"):
+            self.assertEqual(row[key], getattr(pending, key))
+        self.assertTrue(row["created_at"])
+        self.assertIsNone(row["published_at"])
+        self.assertEqual(row["images"][0]["image_url"], signed_url.return_value)
+        self.assertNotIn("image_key", row["images"][0])
+
+    def test_admin_review_filters_and_search(self):
+        self.client.force_authenticate(self.admin)
+        self.user.first_name = "Anna"
+        self.user.last_name = "Smith"
+        self.user.save(update_fields=["first_name", "last_name"])
+        first = self.create_review()
+        other_property = Property.objects.create(owner=self.owner, title="Lake", property_type="HOUSE")
+        unit = RentalUnit.objects.create(
+            property=other_property, title="Cabin", room_type="private", price_per_night=100, max_guests=2,
+        )
+        second = self.create_review(self.make_booking(self.other_user, rental_unit=unit), Review.Status.REJECTED)
+        Review.objects.filter(pk=second.pk).update(overall_rating=4)
+        for params, expected in [
+            ({"status": "REJECTED"}, [second.pk]),
+            ({"property": self.property.pk}, [first.pk]),
+            ({"overall_rating": 4}, [second.pk]),
+            ({"property": self.property.pk, "status": "REJECTED"}, []),
+            *[({"search": term}, [first.pk]) for term in (str(first.pk), "STAY", "anna", "smith", "Anna Smith")],
+        ]:
+            with self.subTest(params=params):
+                response = self.client.get("/api/admin/reviews/", params)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([row["id"] for row in response.data], expected)
+
+    def test_admin_review_ordering(self):
+        self.client.force_authenticate(self.admin)
+        first = self.create_review(status=Review.Status.APPROVED)
+        second = self.create_review(self.make_booking(self.other_user), Review.Status.APPROVED)
+        now = timezone.now()
+        Review.objects.filter(pk=first.pk).update(created_at=now - timedelta(days=2), published_at=now)
+        Review.objects.filter(pk=second.pk).update(
+            created_at=now - timedelta(days=1), published_at=now - timedelta(hours=1), overall_rating=5,
+        )
+        for ordering, expected in [
+            ("-id", [second.pk, first.pk]), ("created_at", [first.pk, second.pk]),
+            ("published_at", [second.pk, first.pk]), ("-overall_rating", [first.pk, second.pk]),
+        ]:
+            with self.subTest(ordering=ordering):
+                response = self.client.get("/api/admin/reviews/", {"ordering": ordering})
+                self.assertEqual([row["id"] for row in response.data], expected)
+
+    def test_admin_review_invalid_query_returns_400(self):
+        self.client.force_authenticate(self.admin)
+        for query in (
+            "status=INVALID", "property=0", "property=-1", "property=abc", "property=9223372036854775808",
+            "overall_rating=0", "overall_rating=11", "overall_rating=1.5", "overall_rating=",
+            "ordering=booking__user", "ordering=-comment", "unknown=1", "status=PENDING&status=APPROVED",
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get("/api/admin/reviews/?" + query).status_code, 400)
+
+    def test_admin_access_does_not_expand_public_review_visibility(self):
+        pending = self.create_review()
+        approved = self.create_review(self.make_booking(self.other_user), Review.Status.APPROVED)
+        rejected = self.create_review(self.make_booking(self.user), Review.Status.REJECTED)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(len(self.client.get("/api/admin/reviews/").data), 3)
+        for user in (self.admin, None):
+            self.client.force_authenticate(user)
+            response = self.client.get("/api/reviews/", {"property": self.property.pk})
+            self.assertEqual([row["id"] for row in response.data], [approved.pk])
+            for review in (pending, rejected):
+                self.assertEqual(self.client.get(f"/api/reviews/{review.pk}/").status_code, 404)
+
     def test_create_requires_authentication_and_completed_booking_owner(self):
         response = self.client.post(
             "/api/reviews/create/", self.review_payload(), format="json"

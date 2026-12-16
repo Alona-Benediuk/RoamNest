@@ -31,6 +31,7 @@ from accounts.views import (
     LogoutAPIView,
 )
 from accounts.admin_views import AdminUserListAPIView, AdminUserUpdateAPIView
+from reviews.admin_views import AdminReviewListAPIView
 
 from properties.admin_views import (
     AdminPropertyListAPIView,
@@ -61,6 +62,7 @@ urlpatterns = [
     path("api/auth/me/", MeAPIView.as_view(), name="me"),
     path("api/auth/logout/", LogoutAPIView.as_view(), name="logout"),
     path("api/admin/users/", AdminUserListAPIView.as_view(), name="admin-user-list"),
+    path("api/admin/reviews/", AdminReviewListAPIView.as_view(), name="admin-review-list"),
     path("api/admin/users/<int:pk>/", AdminUserUpdateAPIView.as_view(), name="admin-user-update"),
     path("api/admin/properties/", AdminPropertyListAPIView.as_view(), name="admin-property-list"),
     path("api/admin/properties/<int:pk>/", AdminPropertyUpdateAPIView.as_view(), name="admin-property-update"),
