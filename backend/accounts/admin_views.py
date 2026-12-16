@@ -1,13 +1,20 @@
 ﻿
 from rest_framework.permissions import IsAuthenticated
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Count, F, Q, Value
+from django.db.models.functions import Concat
+from django.shortcuts import get_object_or_404
+
+from bookings.models import Booking
+from reviews.models import Review
 
 from .admin_access import sync_admin_staff_flag
 from .models import Profile
+from .serializers import ProfileSerializer
 
 User = get_user_model()
 
@@ -47,24 +54,87 @@ def serialize_admin_user(user):
     }
 
 
+class AdminUserQuerySerializer(serializers.Serializer):
+    role = serializers.ChoiceField(choices=Profile.Role.choices, required=False)
+    is_active = serializers.ChoiceField(choices=("true", "false"), required=False)
+    search = serializers.CharField(required=False, allow_blank=True)
+    ordering = serializers.ChoiceField(
+        choices=[
+            prefix + field
+            for field in ("id", "first_name", "last_name", "date_joined")
+            for prefix in ("", "-")
+        ],
+        default="id",
+    )
+
+
+def admin_users_queryset():
+    return User.objects.select_related("profile").annotate(
+        properties_count=Count("properties", distinct=True),
+        completed_bookings_count=Count(
+            "bookings", filter=Q(bookings__status=Booking.Status.COMPLETED), distinct=True,
+        ),
+    )
+
+
+def serialize_admin_user_read(user):
+    data = serialize_admin_user(user)
+    data["date_joined"] = user.date_joined
+    if data["role"] == Profile.Role.OWNER:
+        data["properties_count"] = user.properties_count
+    elif data["role"] == Profile.Role.USER:
+        data["completed_bookings_count"] = user.completed_bookings_count
+    return data
+
+
 class AdminUserListAPIView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        users = (
-            User.objects
-            .select_related("profile")
-            .all()
-            .order_by("id")
-        )
+        query = AdminUserQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        users = admin_users_queryset()
+        if "role" in params:
+            users = users.filter(profile__role=params["role"])
+        if "is_active" in params:
+            users = users.filter(is_active=params["is_active"] == "true")
+        search = params.get("search")
+        if search:
+            users = users.alias(full_name=Concat("first_name", Value(" "), "last_name"))
+            match = Q(username__icontains=search) | Q(email__icontains=search) | Q(full_name__icontains=search)
+            if search.isdecimal() and len(search) <= 19 and int(search) < 2**63:
+                match |= Q(pk=int(search))
+            users = users.filter(match)
 
-        data = [serialize_admin_user(user) for user in users]
+        data = [serialize_admin_user_read(user) for user in users.order_by(params["ordering"], "id")]
 
         return Response(data, status=status.HTTP_200_OK)
 
 
 class AdminUserUpdateAPIView(APIView):
     permission_classes = [IsAdminUser]
+
+    def get(self, request, pk):
+        user = get_object_or_404(admin_users_queryset(), pk=pk)
+        data = serialize_admin_user_read(user)
+        profile = getattr(user, "profile", None)
+        if profile:
+            data.update(ProfileSerializer(profile).data)
+        if data["role"] == Profile.Role.USER:
+            data["bookings"] = list(user.bookings.order_by("-created_at", "-id").values(
+                "id", "rental_unit_id", "check_in", "check_out", "guests", "status", "total_price",
+                property_id=F("rental_unit__property_id"),
+                property_title=F("rental_unit__property__title"),
+            ))
+            data["reviews"] = list(Review.objects.filter(booking__user=user).order_by("-created_at", "-id").values(
+                "id", "booking_id", "overall_rating", "comment", "status", "created_at",
+            ))
+        elif data["role"] == Profile.Role.OWNER:
+            data["properties"] = list(user.properties.order_by("id").values(
+                "id", "title", "property_type", "city", "country", "status",
+            ))
+        return Response(data)
 
     @transaction.atomic
     def patch(self, request, pk):

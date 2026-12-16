@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Barrier
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -15,15 +16,151 @@ from django.db import (
 )
 from django.test import RequestFactory, TestCase, TransactionTestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from bookings.models import Booking
 from payments.models import Payment
+from properties.models import Property, RentalUnit
+from reviews.models import Review
 
 from .admin import AdminUserChangeForm, AdminUserCreationForm
 from .models import Profile
 from .serializers import RegisterSerializer
+
+
+class AdminUserReadTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = self.create_user("manager", "ADMIN", "Ben", "Hill")
+        self.owner = self.create_user("host", "OWNER", "Anna", "Smith")
+        self.guest = self.create_user("visitor", "USER", "Cara", "Brown", active=False)
+        self.client.force_authenticate(self.admin)
+        self.url = reverse("admin-user-list")
+        self.home = Property.objects.create(owner=self.owner, title="Lake", property_type="HOUSE")
+        self.unit = RentalUnit.objects.create(
+            property=self.home, title="Room", room_type="double", max_guests=2, price_per_night=100,
+        )
+
+    def create_user(self, username, role, first_name, last_name, active=True):
+        user = User.objects.create_user(
+            username=username, email=f"{first_name}.{last_name}@example.com", first_name=first_name,
+            last_name=last_name, is_active=active,
+        )
+        Profile.objects.create(user=user, role=role, phone="123")
+        return user
+
+    def detail_url(self, user):
+        return reverse("admin-user-update", args=[user.pk])
+
+    def book(self, user, state):
+        today = timezone.localdate()
+        return Booking.objects.create(
+            user=user, rental_unit=self.unit, status=state, guests=1, check_in=today,
+            check_out=today + timedelta(days=1), price_per_night=100, total_price=100,
+        )
+
+    def test_admin_only(self):
+        guest = self.create_user("active", "USER", "Dora", "Green")
+        for user, expected in ((None, 401), (guest, 403), (self.owner, 403)):
+            self.client.force_authenticate(user)
+            for url in (self.url, self.detail_url(self.guest)):
+                with self.subTest(user=user, url=url):
+                    self.assertEqual(self.client.get(url).status_code, expected)
+
+    def test_search_filters_and_ordering(self):
+        admin, owner, guest = self.admin.pk, self.owner.pk, self.guest.pk
+        User.objects.filter(pk=guest).update(date_joined=timezone.now() - timedelta(days=2))
+        User.objects.filter(pk=owner).update(date_joined=timezone.now() - timedelta(days=1))
+        for params, expected in [
+            ({}, [admin, owner, guest]),
+            ({"role": "OWNER"}, [owner]),
+            ({"is_active": "false"}, [guest]),
+            ({"role": "USER", "is_active": "true"}, []),
+            ({"ordering": "-id"}, [guest, owner, admin]),
+            ({"ordering": "first_name"}, [owner, admin, guest]),
+            ({"ordering": "-last_name"}, [owner, admin, guest]),
+            ({"ordering": "date_joined"}, [guest, owner, admin]),
+            *[({"search": term}, [owner]) for term in (str(owner), "HOST", "smith@", "anna", "SMITH", "Anna Smith")],
+        ]:
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item["id"] for item in response.data], expected)
+
+    def test_invalid_parameters(self):
+        for key, value in [
+            ("role", "STAFF"), ("is_active", "unknown"), ("is_active", ""),
+            ("ordering", "email"), ("ordering", "-profile__role"),
+        ]:
+            with self.subTest(key=key, value=value):
+                response = self.client.get(self.url, {key: value})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(key, response.data)
+
+    def test_counts_and_list_query_count(self):
+        Property.objects.create(owner=self.owner, title="City", property_type="HOTEL", status="INACTIVE")
+        self.book(self.guest, "COMPLETED")
+        self.book(self.guest, "CANCELLED")
+        self.book(self.owner, "COMPLETED")
+        self.book(self.owner, "CONFIRMED")
+        with self.assertNumQueries(1):
+            admin, owner, guest = self.client.get(self.url).json()
+        self.assertIn("date_joined", admin)
+        self.assertEqual(owner["properties_count"], 2)
+        self.assertEqual(guest["completed_bookings_count"], 1)
+        self.assertNotIn("properties_count", guest)
+        self.assertNotIn("completed_bookings_count", owner)
+
+    def test_guest_detail_only_contains_own_history(self):
+        booking = self.book(self.guest, "COMPLETED")
+        self.book(self.guest, "CONFIRMED")
+        other = self.book(self.owner, "COMPLETED")
+        for item in (booking, other):
+            Review.objects.create(booking=item, overall_rating=9, cleanliness=9, location=9, amenities=9)
+        with self.assertNumQueries(3):
+            data = self.client.get(self.detail_url(self.guest)).json()
+        self.assertFalse(data["is_active"])
+        self.assertEqual(data["completed_bookings_count"], 1)
+        self.assertEqual(len(data["bookings"]), 2)
+        self.assertEqual(data["bookings"][0]["property_id"], self.home.pk)
+        self.assertEqual([review["booking_id"] for review in data["reviews"]], [booking.pk])
+        self.assertNotIn("properties", data)
+        self.assertNotIn("contact_email", data["bookings"][0])
+
+    def test_owner_detail_all_statuses(self):
+        for state in ("INACTIVE", "PUBLISHED"):
+            Property.objects.create(owner=self.owner, title=state, property_type="HOUSE", status=state)
+        other = self.create_user("second", "OWNER", "Eva", "White")
+        Property.objects.create(owner=other, title="Other", property_type="HOUSE")
+        data = self.client.get(self.detail_url(self.owner)).json()
+        self.assertEqual(data["properties_count"], 3)
+        self.assertEqual([p["status"] for p in data["properties"]], ["NEW", "INACTIVE", "PUBLISHED"])
+        self.assertNotIn("bookings", data)
+
+    def test_admin_detail_and_missing_user(self):
+        data = self.client.get(self.detail_url(self.admin)).json()
+        self.assertEqual(data["role"], "ADMIN")
+        self.assertEqual(data["phone"], "123")
+        self.assertIn("date_joined", data)
+        for key in ("password", "token", "payments", "properties", "bookings", "reviews"):
+            self.assertNotIn(key, data)
+        self.assertEqual(self.client.get(reverse("admin-user-update", args=[0])).status_code, 404)
+
+    def test_patch_contract_and_admin_protection(self):
+        url = self.detail_url(self.guest)
+        response = self.client.patch(url, {"role": "OWNER", "is_active": True}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.data), {
+            "id", "username", "email", "first_name", "last_name", "role", "phone", "avatar", "is_active",
+        })
+        self.assertEqual(response.data["role"], "OWNER")
+        self.assertTrue(response.data["is_active"])
+        self.assertFalse(self.client.patch(url, {"is_active": False}, format="json").data["is_active"])
+        for payload in ({"is_active": False}, {"role": "USER"}):
+            response = self.client.patch(self.detail_url(self.admin), payload, format="json")
+            self.assertEqual(response.status_code, 400)
 
 
 class AuthenticationThrottleTests(TestCase):
