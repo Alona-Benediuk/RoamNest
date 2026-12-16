@@ -16,6 +16,11 @@ from reviews.storage import StorageError
 
 @override_settings(REVIEWS_STORAGE_BUCKET_NAME="reviews")
 class ReviewAPITests(APITestCase):
+    base_fields = {
+        "id", "booking", "overall_rating", "cleanliness", "location", "amenities",
+        "comment", "status", "images", "created_at", "published_at",
+    }
+
     def setUp(self):
         user_model = get_user_model()
         self.user = user_model.objects.create_user(
@@ -122,6 +127,7 @@ class ReviewAPITests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([row["status"] for row in response.data], ["PENDING", "APPROVED", "REJECTED"])
         row = response.data[0]
+        self.assertEqual(set(row), self.base_fields | {"author", "property_id", "property_title"})
         self.assertEqual(row["author"], {
             "id": self.user.pk, "first_name": "Anna", "last_name": "Smith",
             "avatar": "https://example.com/avatar.jpg",
@@ -200,6 +206,17 @@ class ReviewAPITests(APITestCase):
             for review in (pending, rejected):
                 self.assertEqual(self.client.get(f"/api/reviews/{review.pk}/").status_code, 404)
 
+    def test_create_ignores_display_fields_and_preserves_response(self):
+        self.client.force_authenticate(self.user)
+        payload = self.review_payload(
+            author_first_name="Other", author_last_name="Author", stay_nights=50,
+            stay_month=1, stay_year=2000, property_id=0, property_title="Other",
+        )
+        response = self.client.post("/api/reviews/create/", payload, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(set(response.data), self.base_fields)
+        self.assertEqual(response.data["booking"], self.booking.pk)
+
     def test_create_requires_authentication_and_completed_booking_owner(self):
         response = self.client.post(
             "/api/reviews/create/", self.review_payload(), format="json"
@@ -277,6 +294,7 @@ class ReviewAPITests(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.data), self.base_fields)
         review.refresh_from_db()
         self.assertEqual(review.status, Review.Status.APPROVED)
         self.assertIsNotNone(review.published_at)
@@ -300,6 +318,42 @@ class ReviewAPITests(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 400)
+
+    def test_public_review_display_fields_privacy_and_query_count(self):
+        self.user.first_name = "Олена"
+        self.user.last_name = "Мельник"
+        self.user.save(update_fields=["first_name", "last_name"])
+        self.booking.check_in = date(2024, 12, 30)
+        self.booking.check_out = date(2025, 1, 2)
+        self.booking.save(update_fields=["check_in", "check_out"])
+        review = self.create_review(status=Review.Status.APPROVED)
+        other = self.create_review(self.make_booking(self.other_user), Review.Status.APPROVED)
+        self.create_review(self.make_booking(self.other_user), Review.Status.PENDING)
+        self.create_review(self.make_booking(self.other_user), Review.Status.REJECTED)
+
+        with self.assertNumQueries(2):
+            response = self.client.get("/api/reviews/")
+        self.assertEqual(response.status_code, 200)
+        rows = {row["id"]: row for row in response.json()}
+        self.assertEqual(set(rows), {review.pk, other.pk})
+        row = rows[review.pk]
+        self.assertEqual(set(row), self.base_fields | {
+            "author_first_name", "author_last_name", "stay_nights", "stay_month", "stay_year",
+        })
+        self.assertEqual(row["author_first_name"], "Олена")
+        self.assertEqual(row["author_last_name"], "Мельник")
+        self.assertEqual(row["stay_nights"], 3)
+        self.assertEqual(row["stay_month"], 12)
+        self.assertEqual(row["stay_year"], 2024)
+        self.assertEqual(row["booking"], self.booking.pk)
+        self.assertEqual(rows[other.pk]["stay_nights"], 2)
+        for value in (
+            self.user.email, self.booking.contact_email, self.booking.contact_phone,
+            self.booking.check_in.isoformat(), self.booking.check_out.isoformat(),
+        ):
+            self.assertNotContains(response, value)
+        detail = self.client.get(f"/api/reviews/{review.pk}/")
+        self.assertEqual(set(detail.data), self.base_fields)
 
     def test_public_list_and_detail_only_expose_approved_reviews(self):
         pending = self.create_review()
@@ -412,20 +466,24 @@ class ReviewAPITests(APITestCase):
         )
 
     def test_my_reviews_returns_all_own_moderation_statuses_only(self):
-        self.create_review()
+        pending = self.create_review()
         approved_booking = self.make_booking(self.user)
-        self.create_review(approved_booking, Review.Status.APPROVED)
-        other_booking = self.make_booking(self.other_user)
-        self.create_review(other_booking)
+        approved = self.create_review(approved_booking, Review.Status.APPROVED)
+        rejected = self.create_review(self.make_booking(self.user), Review.Status.REJECTED)
+        self.create_review(self.make_booking(self.other_user))
+        self.create_review(self.make_booking(self.other_user), Review.Status.REJECTED)
 
+        self.assertEqual(self.client.get("/api/reviews/my/").status_code, 401)
         self.client.force_authenticate(self.user)
-        response = self.client.get("/api/reviews/my/")
+        with self.assertNumQueries(2):
+            response = self.client.get("/api/reviews/my/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data), 2)
-        self.assertEqual(
-            {item["status"] for item in response.data},
-            {Review.Status.PENDING, Review.Status.APPROVED},
-        )
+        self.assertEqual({item["id"] for item in response.data}, {pending.pk, approved.pk, rejected.pk})
+        self.assertEqual({item["status"] for item in response.data}, set(Review.Status.values))
+        for item in response.data:
+            self.assertEqual(set(item), self.base_fields | {"property_id", "property_title"})
+            self.assertEqual(item["property_id"], self.property.pk)
+            self.assertEqual(item["property_title"], self.property.title)
 
     def test_edit_and_delete_require_owner_and_published_within_48_hours(self):
         review = self.create_review(status=Review.Status.APPROVED)
@@ -443,6 +501,7 @@ class ReviewAPITests(APITestCase):
             f"/api/reviews/{review.pk}/", {"comment": "Changed"}, format="json"
         )
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.data), self.base_fields)
         review.refresh_from_db()
         self.assertEqual(review.comment, "Changed")
 

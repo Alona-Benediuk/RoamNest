@@ -84,6 +84,31 @@ class ReviewSerializer(serializers.ModelSerializer):
         return booking
 
 
+class PublicReviewSerializer(ReviewSerializer):
+    author_first_name = serializers.CharField(source="booking.user.first_name", read_only=True)
+    author_last_name = serializers.CharField(source="booking.user.last_name", read_only=True)
+    stay_nights = serializers.SerializerMethodField()
+    stay_month = serializers.IntegerField(source="booking.check_in.month", read_only=True)
+    stay_year = serializers.IntegerField(source="booking.check_in.year", read_only=True)
+
+    class Meta(ReviewSerializer.Meta):
+        fields = ReviewSerializer.Meta.fields + [
+            "author_first_name", "author_last_name", "stay_nights", "stay_month", "stay_year",
+        ]
+
+    def get_stay_nights(self, review):
+        booking = review.booking
+        return (booking.check_out - booking.check_in).days
+
+
+class ReviewWithPropertySerializer(ReviewSerializer):
+    property_id = serializers.IntegerField(source="booking.rental_unit.property_id", read_only=True)
+    property_title = serializers.CharField(source="booking.rental_unit.property.title", read_only=True)
+
+    class Meta(ReviewSerializer.Meta):
+        fields = ReviewSerializer.Meta.fields + ["property_id", "property_title"]
+
+
 class ReviewUpdateSerializer(serializers.ModelSerializer):
 
     class Meta:
