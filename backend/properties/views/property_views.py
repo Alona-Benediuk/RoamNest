@@ -18,6 +18,7 @@ from bookings.expiration import active_booking_condition
 from ..locking import lock_property_rental_unit_publication
 
 from rest_framework import serializers, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -397,6 +398,44 @@ def _filter_available_rental_units(
     )
 
 
+def filter_units_for_stay(units, params):
+    check_in = params.get("check_in")
+    check_out = params.get("check_out")
+    if (check_in is None) != (check_out is None):
+        raise ValidationError({"detail": "Both check_in and check_out are required."})
+
+    if check_in is not None:
+        try:
+            start = date.fromisoformat(check_in)
+            end = date.fromisoformat(check_out)
+            if start.isoformat() != check_in or end.isoformat() != check_out:
+                raise ValueError
+        except ValueError:
+            raise ValidationError({"detail": "Dates must be in YYYY-MM-DD format."})
+        if start < timezone.localdate():
+            raise ValidationError({"detail": "Check-in cannot be in the past."})
+        if end <= start:
+            raise ValidationError({"detail": "Check-out must be after check-in."})
+
+    guests = 1
+    if "guests" in params:
+        try:
+            guests = int(params["guests"])
+            if guests < 1:
+                raise ValueError
+        except ValueError:
+            raise ValidationError({"detail": "Invalid numeric filter parameter."})
+
+        hostel = Q(property__property_type=Property.PropertyType.HOSTEL)
+        units = units.filter(
+            (hostel & Q(rooms_count__gte=guests)) | (~hostel & Q(max_guests__gte=guests))
+        )
+
+    if check_in is None:
+        return units
+    return _filter_available_rental_units(units, start, end, guests)
+
+
 class PropertyListAPIView(APIView):
     permission_classes = [AllowAny]
 
@@ -416,7 +455,6 @@ class PropertyListAPIView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        guests = request.query_params.get("guests")
         min_price = request.query_params.get("min_price")
         max_price = request.query_params.get("max_price")
         max_guests = request.query_params.get("max_guests")
@@ -424,65 +462,8 @@ class PropertyListAPIView(APIView):
         category = request.query_params.get("category")
         ordering = request.query_params.get("ordering")
 
-        # Отримуємо дати заїзду та виїзду.
-        check_in = request.query_params.get("check_in")
-        check_out = request.query_params.get("check_out")
-
-        check_in_date = None
-        check_out_date = None
-
-        # Дати потрібно передавати тільки разом.
-        if (check_in is None) != (check_out is None):
-            return Response(
-                {
-                    "detail": (
-                        "Both check_in and check_out are required."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if check_in is not None:
-            try:
-                check_in_date = date.fromisoformat(check_in)
-                check_out_date = date.fromisoformat(check_out)
-
-                # Перевіряємо точний формат YYYY-MM-DD.
-                if (
-                    check_in_date.isoformat() != check_in
-                    or check_out_date.isoformat() != check_out
-                ):
-                    raise ValueError
-
-            except (ValueError, TypeError):
-                return Response(
-                    {
-                        "detail": (
-                            "Dates must be in YYYY-MM-DD format."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if check_in_date < timezone.localdate():
-                return Response(
-                    {"detail": "Check-in cannot be in the past."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if check_out_date <= check_in_date:
-                return Response(
-                    {
-                        "detail": (
-                            "Check-out must be after check-in."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
         # Перевіряємо числові параметри.
         try:
-            guests_count = int(guests) if guests is not None else None
             max_guests_count = (
                 int(max_guests) if max_guests is not None else None
             )
@@ -490,8 +471,7 @@ class PropertyListAPIView(APIView):
             maximum = Decimal(max_price) if max_price is not None else None
 
             if (
-                (guests_count is not None and guests_count < 1)
-                or (max_guests_count is not None and max_guests_count < 1)
+                (max_guests_count is not None and max_guests_count < 1)
                 or (minimum is not None and minimum < 0)
                 or (maximum is not None and maximum < 0)
             ):
@@ -522,11 +502,6 @@ class PropertyListAPIView(APIView):
         # Базовий запит до опублікованих одиниць оренди.
         rental_unit_query = published_units()
 
-        if guests_count is not None:
-            rental_unit_query = rental_unit_query.filter(
-                max_guests__gte=guests_count
-            )
-
         if max_guests_count is not None:
             rental_unit_query = rental_unit_query.filter(
                 max_guests__lte=max_guests_count
@@ -542,16 +517,7 @@ class PropertyListAPIView(APIView):
                 price_per_night__lte=maximum
             )
 
-        # Перевіряємо доступність на обрані дати.
-        dates_filter_used = check_in_date is not None
-
-        if dates_filter_used:
-            rental_unit_query = _filter_available_rental_units(
-                rental_unit_query,
-                check_in_date,
-                check_out_date,
-                guests_count or 1,
-            )
+        rental_unit_query = filter_units_for_stay(rental_unit_query, request.query_params)
 
         properties = Property.objects.filter(
             status=Property.Status.PUBLISHED

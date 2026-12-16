@@ -8,6 +8,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ..models import Property, RentalUnit
+from ..querysets import published_units
+from .property_views import filter_units_for_stay
 from ..locking import lock_property_rental_unit_publication
 from ..serializers import (
     RentalUnitSerializer,
@@ -33,9 +35,8 @@ class PropertyRentalUnitListCreateAPIView(APIView):
             status=Property.Status.PUBLISHED,
         )
 
-        rental_units = RentalUnit.objects.filter(
-            property=property_obj,
-            is_published=True,
+        rental_units = filter_units_for_stay(
+            published_units().filter(property=property_obj), request.query_params,
         ).prefetch_related("amenities", "images")
 
         serializer = RentalUnitSerializer(
