@@ -3,13 +3,13 @@ from decimal import Decimal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from unittest import skipUnless
+from unittest import addModuleCleanup, skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import close_old_connections, connection, transaction
+from django.db import close_old_connections, connection, connections, transaction
 from django.forms.models import inlineformset_factory
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
@@ -33,6 +33,14 @@ from properties.admin import RentalUnitAdminForm, RentalUnitInlineFormSet
 from properties.geocoding import AddressNotFoundError, GeocodingServiceError
 from properties.storage import StorageError
 from reviews.models import Review
+
+
+def setUpModule():
+    # Keep higher-level mocks usable while blocking unmocked network access.
+    for target in ("properties.geocoding.urlopen", "properties.storage._get_s3_client"):
+        guard = patch(target, side_effect=AssertionError(f"Unexpected call to {target}"))
+        guard.start()
+        addModuleCleanup(guard.stop)
 
 
 class AdminPropertyReadTests(APITestCase):
@@ -324,24 +332,26 @@ class RentalUnitCapacityUpdateAPITests(APITestCase):
             Booking.Status.COMPLETED,
             Booking.Status.NO_SHOW,
         ):
-            self.add_booking(
-                self.start,
-                self.start + timedelta(days=2),
-                booking_status=inactive_status,
-            )
+            with self.subTest(booking_status=inactive_status), transaction.atomic():
+                end = self.start + timedelta(days=2)
+                self.add_booking(self.start, end, booking_status=Booking.Status.CONFIRMED)
+                self.add_booking(self.start, end, booking_status=inactive_status)
 
-        response = self.update_rooms(1)
+                response = self.update_rooms(1)
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.unit.refresh_from_db()
-        self.assertEqual(self.unit.rooms_count, 1)
+                self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+                self.unit.refresh_from_db()
+                self.assertEqual(self.unit.rooms_count, 1)
+                transaction.set_rollback(True)
 
     def test_expired_pending_bookings_do_not_reduce_hotel_or_hostel_capacity(self):
         for property_type in (
             Property.PropertyType.HOTEL,
             Property.PropertyType.HOSTEL,
         ):
-            with self.subTest(property_type=property_type):
+            with self.subTest(property_type=property_type), transaction.atomic():
+                self.unit.refresh_from_db()
+                self.assertEqual(self.unit.rooms_count, 3)
                 self.property.property_type = property_type
                 self.property.save(update_fields=["property_type"])
                 first = self.add_booking(
@@ -363,7 +373,7 @@ class RentalUnitCapacityUpdateAPITests(APITestCase):
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 self.unit.refresh_from_db()
                 self.assertEqual(self.unit.rooms_count, 1)
-                Booking.objects.filter(pk__in=[first.pk, second.pk]).delete()
+                transaction.set_rollback(True)
 
     def test_non_capacity_property_types_keep_existing_behavior(self):
         for property_type in (
@@ -439,6 +449,35 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
             "price_per_night": "100.00",
             "max_guests": 2,
         }
+
+    def test_post_and_patch_cannot_publish_units_of_unpublished_properties(self):
+        for state in (Property.Status.NEW, Property.Status.INACTIVE):
+            with self.subTest(state=state):
+                home = self.make_property(f"{state} hotel", Property.PropertyType.HOTEL)
+                home.status = state
+                home.save(update_fields=["status"])
+                reason = "Cannot publish a room while its property is not published."
+                response = self.client.post(
+                    reverse("property-room-list-create", args=[home.pk]),
+                    {**self.room_payload(), "is_published": True},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data["is_published"], reason)
+                self.assertFalse(home.rental_units.exists())
+
+                unit = self.make_rental_unit(home)
+                self.assertFalse(unit.is_published)
+                response = self.client.patch(
+                    reverse("rental-unit-detail", args=[unit.pk]),
+                    {"is_published": True, "title": "Should not persist"},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data["is_published"], reason)
+                unit.refresh_from_db()
+                self.assertFalse(unit.is_published)
+                self.assertEqual(unit.title, "Type rule room")
 
     def test_rental_unit_creation_by_property_type(self):
         for property_type, expected_status in (
@@ -627,11 +666,12 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
             username="type_change_guest",
             email="type_change_guest@example.com",
         )
+        today = timezone.localdate()
         Booking.objects.create(
             user=guest,
             rental_unit=unit,
-            check_in=timezone.localdate() + timedelta(days=20),
-            check_out=timezone.localdate() + timedelta(days=22),
+            check_in=today + timedelta(days=20),
+            check_out=today + timedelta(days=22),
             guests=1,
             contact_name="Guest",
             contact_phone="+380000000000",
@@ -661,11 +701,12 @@ class RentalUnitPropertyTypeRulesAPITests(APITestCase):
             username="expired_type_guest",
             email="expired_type_guest@example.com",
         )
+        today = timezone.localdate()
         booking = Booking.objects.create(
             user=guest,
             rental_unit=unit,
-            check_in=timezone.localdate() + timedelta(days=20),
-            check_out=timezone.localdate() + timedelta(days=22),
+            check_in=today + timedelta(days=20),
+            check_out=today + timedelta(days=22),
             guests=1,
             contact_name="Guest",
             contact_phone="+380000000000",
@@ -1031,8 +1072,6 @@ class PropertyGeocodingFallbackAPITests(APITestCase):
     "Concurrent capacity updates require PostgreSQL row locks.",
 )
 class ConcurrentRentalUnitCapacityTests(TransactionTestCase):
-    reset_sequences = True
-
     def setUp(self):
         self.owner = User.objects.create_user(
             username="capacity_race_owner",
@@ -1094,7 +1133,7 @@ class ConcurrentRentalUnitCapacityTests(TransactionTestCase):
                     if not release_lock.wait(timeout=15):
                         raise TimeoutError("Concurrent requests did not start")
             finally:
-                close_old_connections()
+                connections.close_all()
 
         def run_request(request_fn, attempting):
             close_old_connections()
@@ -1104,7 +1143,7 @@ class ConcurrentRentalUnitCapacityTests(TransactionTestCase):
                 attempting.set()
                 return request_fn()
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=3) as executor:
             holder = executor.submit(hold_unit_lock)
@@ -1494,14 +1533,14 @@ class CapacityAvailabilitySearchAPITests(APITestCase):
             booking_status=Booking.Status.CANCELLED,
         )
 
-        response = self.search(
-            self.start + timedelta(days=2),
-            self.start + timedelta(days=4),
-            guests=2,
-        )
+        end = self.start + timedelta(days=4)
+        response = self.search(self.start, end, guests=1)
 
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["id"], self.property.pk)
+        self.assertEqual(self.search(self.start, end, guests=2).data, [])
+        adjacent = self.search(self.start + timedelta(days=2), end, guests=2)
+        self.assertEqual([row["id"] for row in adjacent.data], [self.property.pk])
 
     def test_apartment_search_excludes_property_with_overlap_on_other_unit(self):
         self.property.property_type = Property.PropertyType.APARTMENT
@@ -1834,7 +1873,8 @@ class PropertyImageIntegrityTests(APITestCase):
         self.assertEqual(image.rental_unit_id, self.rental_unit.pk)
         self.assertEqual(image.property_id, self.property.pk)
 
-    def test_api_keeps_friendly_error_for_mismatched_rental_unit(self):
+    @patch("properties.views.image_views.upload_file")
+    def test_api_keeps_friendly_error_for_mismatched_rental_unit(self, upload_file):
         self.client.force_authenticate(self.owner)
 
         response = self.client.post(
@@ -1856,6 +1896,7 @@ class PropertyImageIntegrityTests(APITestCase):
             "Rental unit not found for this property.",
             str(response.data["rental_unit"]),
         )
+        upload_file.assert_not_called()
         self.assertFalse(PropertyImage.objects.exists())
 
 
@@ -1922,7 +1963,9 @@ class PropertyLifecycleAPITests(APITestCase):
         self.assertEqual(created.latitude, Decimal("50.45000000000000"))
         self.assertEqual(created.longitude, Decimal("30.52000000000000"))
 
-    def test_patch_requires_latitude_and_longitude_together(self):
+    @patch("properties.geocoding.get_coordinates")
+    @patch("properties.views.property_views.get_city_center_coordinates")
+    def test_patch_requires_latitude_and_longitude_together(self, city_center, coordinates):
         self.client.force_authenticate(self.owner)
 
         response = self.client.patch(
@@ -1935,6 +1978,8 @@ class PropertyLifecycleAPITests(APITestCase):
         self.property.refresh_from_db()
         self.assertIsNone(self.property.latitude)
         self.assertIsNone(self.property.longitude)
+        city_center.assert_not_called()
+        coordinates.assert_not_called()
 
     def test_other_owner_cannot_patch_or_deactivate_property(self):
         self.client.force_authenticate(self.other_owner)
@@ -1961,11 +2006,12 @@ class PropertyLifecycleAPITests(APITestCase):
             price_per_night=Decimal("100.00"),
             max_guests=2,
         )
+        today = timezone.localdate()
         booking = Booking.objects.create(
             user=self.guest,
             rental_unit=unit,
-            check_in=timezone.localdate() + timedelta(days=30),
-            check_out=timezone.localdate() + timedelta(days=32),
+            check_in=today + timedelta(days=30),
+            check_out=today + timedelta(days=32),
             guests=1,
             contact_name="Lifecycle Guest",
             contact_phone="+380000000000",
@@ -2078,6 +2124,52 @@ class PropertyImageDeleteAPITests(APITestCase):
             city="Kyiv",
         )
         self.client.force_authenticate(self.owner)
+
+    def upload_photo(self):
+        image = SimpleUploadedFile("photo.jpg", b"\xff\xd8\xff" + b"\x00" * 20, content_type="image/jpeg")
+        return self.client.post(
+            reverse("property-image-create", args=[self.property.pk]),
+            {"image": image},
+            format="multipart",
+        )
+
+    @patch("properties.views.image_views.get_public_url", return_value="https://example.com/photo.jpg")
+    @patch("properties.views.image_views.upload_file", return_value="properties/photo.jpg")
+    def test_first_uploaded_image_automatically_becomes_main(self, upload, public_url):
+        response = self.upload_photo()
+        self.assertEqual(response.status_code, 201)
+        upload.assert_called_once()
+        public_url.assert_called_once_with("properties/photo.jpg")
+        image = PropertyImage.objects.get(property=self.property)
+        self.assertEqual(response.data["id"], image.pk)
+        self.assertTrue(image.is_main)
+        self.assertIsNone(image.rental_unit_id)
+        self.assertEqual(image.image_key, "properties/photo.jpg")
+        self.assertEqual(image.image_url, "https://example.com/photo.jpg")
+
+    @patch("properties.views.image_views.delete_file")
+    @patch("properties.views.image_views.upload_file", side_effect=StorageError("Unavailable"))
+    def test_storage_upload_failure_leaves_no_image(self, upload, delete):
+        with self.assertLogs("properties.views.image_views", level="ERROR"):
+            response = self.upload_photo()
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.data["detail"], "Failed to upload image to storage.")
+        upload.assert_called_once()
+        delete.assert_not_called()
+        self.assertFalse(PropertyImage.objects.filter(property=self.property).exists())
+
+    @patch("properties.views.image_views.delete_file", side_effect=StorageError("Unavailable"))
+    def test_storage_delete_failure_keeps_database_deletion(self, delete):
+        image = PropertyImage.objects.create(
+            property=self.property, image_key="properties/orphan.jpg",
+            image_url="https://example.com/orphan.jpg", is_main=True,
+        )
+        with self.assertLogs("properties.views.image_views", level="ERROR"):
+            response = self.client.delete(reverse("property-image-delete", args=[self.property.pk, image.pk]))
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Image record was deleted", response.data["detail"])
+        delete.assert_called_once_with(image.image_key)
+        self.assertFalse(PropertyImage.objects.filter(pk=image.pk).exists())
 
     def test_delete_removes_image_and_promotes_next_image(self):
         image = PropertyImage.objects.create(
@@ -2213,11 +2305,12 @@ class AdminPropertyDeleteStorageTests(APITestCase):
 
     def test_property_with_bookings_does_not_start_storage_cleanup(self):
         self.add_image(image_key="properties/has-booking.jpg")
+        today = timezone.localdate()
         Booking.objects.create(
             user=self.guest,
             rental_unit=self.unit,
-            check_in=timezone.localdate() + timedelta(days=30),
-            check_out=timezone.localdate() + timedelta(days=32),
+            check_in=today + timedelta(days=30),
+            check_out=today + timedelta(days=32),
             guests=1,
             contact_name="Storage Guest",
             contact_phone="+380000000000",
@@ -2333,7 +2426,9 @@ class PropertyCoordinateValidationAPITests(APITestCase):
                         status.HTTP_201_CREATED,
                     )
 
-    def test_latitude_outside_range_is_rejected(self):
+    @patch("properties.geocoding.get_coordinates")
+    @patch("properties.views.property_views.get_city_center_coordinates")
+    def test_latitude_outside_range_is_rejected(self, city_center, coordinates):
         for latitude in ("-90.00000000000001", "90.00000000000001"):
             with self.subTest(latitude=latitude):
                 response = self.client.post(
@@ -2347,8 +2442,12 @@ class PropertyCoordinateValidationAPITests(APITestCase):
                     status.HTTP_400_BAD_REQUEST,
                 )
                 self.assertIn("latitude", response.data)
+                city_center.assert_not_called()
+                coordinates.assert_not_called()
 
-    def test_longitude_outside_range_is_rejected(self):
+    @patch("properties.geocoding.get_coordinates")
+    @patch("properties.views.property_views.get_city_center_coordinates")
+    def test_longitude_outside_range_is_rejected(self, city_center, coordinates):
         for longitude in ("-180.00000000000001", "180.00000000000001"):
             with self.subTest(longitude=longitude):
                 response = self.client.post(
@@ -2362,6 +2461,8 @@ class PropertyCoordinateValidationAPITests(APITestCase):
                     status.HTTP_400_BAD_REQUEST,
                 )
                 self.assertIn("longitude", response.data)
+                city_center.assert_not_called()
+                coordinates.assert_not_called()
 
 
 class PublicPropertyVisibilityTests(APITestCase):

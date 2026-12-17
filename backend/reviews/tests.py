@@ -22,6 +22,9 @@ class ReviewAPITests(APITestCase):
     }
 
     def setUp(self):
+        storage = patch("properties.storage._get_s3_client", side_effect=AssertionError("Unexpected storage access"))
+        storage.start()
+        self.addCleanup(storage.stop)
         user_model = get_user_model()
         self.user = user_model.objects.create_user(
             username="guest",
@@ -67,11 +70,12 @@ class ReviewAPITests(APITestCase):
     def make_booking(
         self, user, status=Booking.Status.COMPLETED, rental_unit=None
     ):
+        today = timezone.localdate()
         return Booking.objects.create(
             user=user,
             rental_unit=rental_unit or self.unit,
-            check_in=date.today() - timedelta(days=5),
-            check_out=date.today() - timedelta(days=3),
+            check_in=today - timedelta(days=5),
+            check_out=today - timedelta(days=3),
             guests=1,
             contact_name="Guest",
             contact_phone="+380000000000",
@@ -508,6 +512,80 @@ class ReviewAPITests(APITestCase):
         response = self.client.delete(f"/api/reviews/{review.pk}/")
         self.assertEqual(response.status_code, 204)
 
+    def test_edit_and_delete_at_exact_deadline_and_one_microsecond_later(self):
+        review = self.create_review(status=Review.Status.APPROVED)
+        review.published_at = timezone.now()
+        review.save(update_fields=["published_at"])
+        deadline = review.published_at + timedelta(hours=48)
+        self.client.force_authenticate(self.user)
+        url = f"/api/reviews/{review.pk}/"
+        with patch("reviews.views.timezone.now", return_value=deadline + timedelta(microseconds=1)):
+            for response in (
+                self.client.patch(url, {"comment": "Too late"}, format="json"),
+                self.client.delete(url),
+            ):
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("within 48 hours", response.data["detail"])
+            review.refresh_from_db()
+            self.assertEqual(review.comment, "Review text")
+
+        with patch("reviews.views.timezone.now", return_value=deadline):
+            response = self.client.patch(url, {"comment": "At deadline"}, format="json")
+            self.assertEqual(response.status_code, 200)
+            review.refresh_from_db()
+            self.assertEqual(review.comment, "At deadline")
+            self.assertEqual(self.client.delete(url).status_code, 204)
+            self.assertFalse(Review.objects.filter(pk=review.pk).exists())
+
+    @patch("reviews.storage.delete_file")
+    def test_non_author_cannot_delete_review_or_remove_its_image(self, delete_file):
+        review = self.create_review(status=Review.Status.APPROVED)
+        review.published_at = timezone.now()
+        review.save(update_fields=["published_at"])
+        image = ReviewImage.objects.create(review=review, image_key="reviews/private.jpg")
+        self.client.force_authenticate(self.other_user)
+        url = f"/api/reviews/{review.pk}/"
+        for response in (
+            self.client.patch(url, {"remove_images": [image.pk]}, format="json"),
+            self.client.delete(url),
+        ):
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.data["detail"], "You can only modify your own reviews.")
+        own = self.create_review(booking=self.make_booking(self.other_user), status=Review.Status.APPROVED)
+        own.published_at = timezone.now()
+        own.save(update_fields=["published_at"])
+        response = self.client.patch(f"/api/reviews/{own.pk}/", {"remove_images": [image.pk]}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("remove_images", response.data)
+        self.assertTrue(Review.objects.filter(pk=review.pk).exists())
+        self.assertTrue(ReviewImage.objects.filter(pk=image.pk, review=review).exists())
+        delete_file.assert_not_called()
+
+    @patch("reviews.serializers.get_signed_url", return_value="https://example.com/photo.jpg")
+    @patch("reviews.storage.delete_file")
+    @patch("reviews.storage.upload_file", return_value="reviews/photo.jpg")
+    def test_author_adds_and_removes_review_image(self, upload, delete, signed_url):
+        review = self.create_review(status=Review.Status.APPROVED)
+        review.published_at = timezone.now()
+        review.save(update_fields=["published_at"])
+        self.client.force_authenticate(self.user)
+        url = f"/api/reviews/{review.pk}/"
+        photo = SimpleUploadedFile("photo.jpg", b"image", content_type="image/jpeg")
+        response = self.client.patch(url, {"images": [photo]}, format="multipart")
+        self.assertEqual(response.status_code, 200)
+        upload.assert_called_once()
+        signed_url.assert_called_once()
+        image = ReviewImage.objects.get(review=review)
+        self.assertEqual(image.image_key, "reviews/photo.jpg")
+        self.assertEqual(response.data["images"][0]["id"], image.pk)
+        delete.assert_not_called()
+        response = self.client.patch(url, {"remove_images": [image.pk]}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["images"], [])
+        delete.assert_called_once_with(object_key=image.image_key, bucket_name="reviews")
+        self.assertFalse(ReviewImage.objects.filter(review=review).exists())
+        self.assertTrue(Review.objects.filter(pk=review.pk).exists())
+
     def test_pending_review_cannot_be_edited_under_current_publication_rule(self):
         review = self.create_review()
         self.client.force_authenticate(self.user)
@@ -516,7 +594,8 @@ class ReviewAPITests(APITestCase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_upload_rejects_more_than_five_images(self):
+    @patch("reviews.storage.upload_file")
+    def test_upload_rejects_more_than_five_images(self, upload_file):
         self.client.force_authenticate(self.user)
         payload = self.review_payload()
         payload["images"] = [
@@ -527,9 +606,10 @@ class ReviewAPITests(APITestCase):
             "/api/reviews/create/", payload, format="multipart"
         )
         self.assertEqual(response.status_code, 400)
+        upload_file.assert_not_called()
         self.assertFalse(Review.objects.filter(booking=self.booking).exists())
-
-    def test_upload_rejects_unsupported_format_and_oversized_file(self):
+    @patch("reviews.storage.upload_file")
+    def test_upload_rejects_unsupported_format_and_oversized_file(self, upload_file):
         self.client.force_authenticate(self.user)
         payload = self.review_payload()
         payload["images"] = [
@@ -539,6 +619,7 @@ class ReviewAPITests(APITestCase):
             "/api/reviews/create/", payload, format="multipart"
         )
         self.assertEqual(response.status_code, 400)
+        upload_file.assert_not_called()
 
         payload["images"] = [
             SimpleUploadedFile(
@@ -551,7 +632,7 @@ class ReviewAPITests(APITestCase):
             "/api/reviews/create/", payload, format="multipart"
         )
         self.assertEqual(response.status_code, 400)
-
+        upload_file.assert_not_called()
     @patch(
         "reviews.storage.upload_file",
         side_effect=StorageError("storage down"),

@@ -6,7 +6,7 @@ from threading import Barrier
 from unittest import skipUnless
 
 from django.contrib.auth.models import User
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, connections
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -234,6 +234,23 @@ class PaymentMethodDeleteAPITests(APITestCase):
         self.assertTrue(default_card.is_default)
         self.assertFalse(PaymentMethod.objects.filter(pk=other_card.pk).exists())
 
+    def test_set_default_rejects_foreign_and_unverified_cards_without_changes(self):
+        self.add_card(is_default=True)
+        foreign = self.add_card(user=self.owner)
+        unverified = self.add_card()
+        PaymentMethod.objects.filter(pk=unverified.pk).update(status=PaymentMethod.Status.NOT_VERIFIED)
+        cards = PaymentMethod.objects.order_by("pk")
+        before = list(cards.values())
+        for card, code, reason in (
+            (foreign, 404, "Payment method not found."),
+            (unverified, 400, "Only verified cards can be set as default."),
+        ):
+            with self.subTest(card=card.pk):
+                response = self.client.post(reverse("payment-method-set-default", args=[card.pk]))
+                self.assertEqual(response.status_code, code)
+                self.assertEqual(response.data["detail"], reason)
+                self.assertEqual(list(cards.values()), before)
+
     def test_default_is_not_assigned_to_unverified_card(self):
         default_card = self.add_card(is_default=True)
         unverified_card = self.add_card()
@@ -281,8 +298,6 @@ class PaymentMethodDeleteAPITests(APITestCase):
     "User-row locking requires PostgreSQL.",
 )
 class ConcurrentPaymentMethodDefaultTests(TransactionTestCase):
-    reset_sequences = True
-
     def setUp(self):
         self.guest = User.objects.create_user(
             username="parallel_guest",
@@ -322,7 +337,7 @@ class ConcurrentPaymentMethodDefaultTests(TransactionTestCase):
             except Exception as error:
                 return error
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=len(requests)) as executor:
             futures = [
@@ -492,6 +507,20 @@ class ProcessBookingPaymentTests(TestCase):
                 else None
             ),
         )
+
+    def test_payout_rounds_three_percent_half_up(self):
+        self.add_default_card()
+        # 101.50 * 3% = 3.045, which half-even would round to 3.04.
+        self.booking.total_price = Decimal("101.50")
+        self.booking.save(update_fields=["total_price"])
+        result = process_booking_payment(self.booking)
+        self.assertEqual(result.outcome, "PAID")
+        payout = Payout.objects.get(payment__booking=self.booking)
+        self.assertEqual(payout.gross_amount, Decimal("101.50"))
+        self.assertEqual(payout.commission_rate, Decimal("3.00"))
+        self.assertEqual(payout.commission_amount, Decimal("3.05"))
+        self.assertEqual(payout.taxes_amount, Decimal("0.00"))
+        self.assertEqual(payout.net_amount, Decimal("98.45"))
 
     def test_valid_default_card_confirms_booking_once(self):
         self.add_default_card()
@@ -768,6 +797,50 @@ class BookingFinanceAccessAPITests(APITestCase):
             [self.property.title],
         )
         self.assertNotIn(self.other_property.title, str(response.data))
+
+    def test_finance_totals_split_expected_and_paid_and_exclude_cancelled(self):
+        self.client.force_authenticate(self.owner)
+        for amount, payout_status in (("200.00", Payout.Status.EXPECTED), ("500.00", Payout.Status.CANCELLED)):
+            booking = self.create_booking(self.guest, self.unit, amount)
+            _, payout = self.create_payment_and_payout(booking)
+            Payout.objects.filter(pk=payout.pk).update(status=payout_status, paid_at=None)
+
+        response = self.client.get(reverse("owner-finance-summary"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {
+            "total_revenue": Decimal("300.00"),
+            "total_commission": Decimal("9.00"),
+            "total_taxes": Decimal("0.00"),
+            "total_net": Decimal("291.00"),
+            "expected_payouts": Decimal("194.00"),
+            "paid_out": Decimal("97.00"),
+            "properties": [{
+                "property_id": self.property.pk,
+                "property_title": self.property.title,
+                "bookings_count": 2,
+                "gross_revenue": Decimal("300.00"),
+                "commission_amount": Decimal("9.00"),
+                "total_net_amount": Decimal("291.00"),
+                "expected_amount": Decimal("194.00"),
+                "paid_amount": Decimal("97.00"),
+            }],
+        })
+        history = self.client.get(reverse("owner-payout-list"))
+        self.assertEqual(history.status_code, 200)
+        self.assertCountEqual(
+            [item["status"] for item in history.data],
+            [Payout.Status.PAID, Payout.Status.EXPECTED, Payout.Status.CANCELLED],
+        )
+
+    def test_finance_summary_without_transactions_returns_zeroes(self):
+        owner = User.objects.create_user(username="empty_finance", email="empty-finance@example.com")
+        Profile.objects.create(user=owner, role=Profile.Role.OWNER)
+        self.client.force_authenticate(owner)
+        response = self.client.get(reverse("owner-finance-summary"))
+        self.assertEqual(response.status_code, 200)
+        for field in ("total_revenue", "total_commission", "total_taxes", "total_net", "expected_payouts", "paid_out"):
+            self.assertEqual(response.data[field], Decimal("0.00"), field)
+        self.assertEqual(response.data["properties"], [])
 
     def test_owner_payout_history_excludes_other_owners_payouts(self):
         self.client.force_authenticate(self.owner)
