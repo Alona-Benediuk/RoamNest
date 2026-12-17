@@ -797,6 +797,45 @@ class BookingFinanceAccessAPITests(APITestCase):
             [self.property.title],
         )
         self.assertNotIn(self.other_property.title, str(response.data))
+        self.assertEqual(self.payment.currency, Payment.Currency.UAH)
+        self.assertEqual(response.data["currency"], Payment.Currency.UAH)
+
+    def test_finance_summary_separates_historical_usd_payouts(self):
+        self.payment.currency = Payment.Currency.USD
+        self.payment.save(update_fields=["currency"])
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get(reverse("owner-finance-summary"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["total_revenue"], Decimal("0.00"))
+        self.assertEqual(response.data["currency"], Payment.Currency.UAH)
+        self.assertEqual(response.data["historical_usd"], {
+            "total_revenue": self.payout.gross_amount,
+            "total_net": self.payout.net_amount,
+            "currency": Payment.Currency.USD,
+            "payouts_count": 1,
+        })
+
+    def test_finance_summary_does_not_mix_currencies(self):
+        booking = self.create_booking(self.guest, self.unit, "200.00")
+        payment, payout = self.create_payment_and_payout(booking)
+        payment.currency = Payment.Currency.USD
+        payment.save(update_fields=["currency"])
+
+        self.client.force_authenticate(self.owner)
+        response = self.client.get(reverse("owner-finance-summary"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["currency"], Payment.Currency.UAH)
+        self.assertEqual(response.data["total_revenue"], Decimal("100.00"))
+        self.assertEqual(response.data["total_net"], Decimal("97.00"))
+        self.assertEqual(response.data["historical_usd"], {
+            "total_revenue": Decimal("200.00"),
+            "total_net": Decimal("194.00"),
+            "currency": Payment.Currency.USD,
+            "payouts_count": 1,
+        })
 
     def test_finance_totals_split_expected_and_paid_and_exclude_cancelled(self):
         self.client.force_authenticate(self.owner)
@@ -814,6 +853,13 @@ class BookingFinanceAccessAPITests(APITestCase):
             "total_net": Decimal("291.00"),
             "expected_payouts": Decimal("194.00"),
             "paid_out": Decimal("97.00"),
+            "currency": Payment.Currency.UAH,
+            "historical_usd": {
+                "total_revenue": Decimal("0.00"),
+                "total_net": Decimal("0.00"),
+                "currency": Payment.Currency.USD,
+                "payouts_count": 0,
+            },
             "properties": [{
                 "property_id": self.property.pk,
                 "property_title": self.property.title,

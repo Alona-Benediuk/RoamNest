@@ -12,6 +12,10 @@ from decimal import Decimal
 
 class Payment(models.Model):
 
+    class Currency(models.TextChoices):
+        UAH = "UAH", "Ukrainian hryvnia"
+        USD = "USD", "US dollar"
+
     class Provider(models.TextChoices):
         MOCK = "MOCK", "Mock payment"
 
@@ -49,7 +53,8 @@ class Payment(models.Model):
 
     currency = models.CharField(
         max_length=3,
-        default="USD",
+        default="UAH",
+        choices=Currency.choices,
     )
 
     status = models.CharField(
