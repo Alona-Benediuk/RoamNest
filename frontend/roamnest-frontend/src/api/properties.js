@@ -1,7 +1,24 @@
 import axiosClient from './axiosClient';
 
 export const getProperties = async (params = {}) => {
-    const response = await axiosClient.get('/api/properties/', { params });
+    const query = new URLSearchParams();
+
+    Object.entries(params).forEach(([key, value]) => {
+        if (value === '' || value === null || value === undefined) return;
+
+        if (Array.isArray(value)) {
+            value.forEach((item) => {
+                if (item !== '' && item !== null && item !== undefined) {
+                    query.append(key, item);
+                }
+            });
+        } else {
+            query.append(key, value);
+        }
+    });
+
+    const qs = query.toString();
+    const response = await axiosClient.get(`/api/properties/${qs ? `?${qs}` : ''}`);
     return response.data;
 };
 
