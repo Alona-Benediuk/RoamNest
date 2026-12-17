@@ -39,7 +39,6 @@ const Header = () => {
     const navigate = useNavigate();
     const location = useLocation();
 
-    const [propertyName, setPropertyName] = useState('');
     const today = getTodayISO();
 
     const checkInRef = useRef(null);
@@ -63,17 +62,19 @@ const Header = () => {
         matchPath('/owner/properties/:id', location.pathname);
     const propertyId = propertyMatch?.params?.id;
 
+    // назва житла для «хлібних крихт»
+    const [fetched, setFetched] = useState({ id: null, title: '' });
     useEffect(() => {
-        if (propertyId && propertyId !== 'new') {
-            getPropertyById(propertyId)
-                .then(data => setPropertyName(data.title))
-                .catch(() => setPropertyName('Карточка житла'));
-        } else if (propertyId === 'new') {
-            setPropertyName('Створення гніздечка');
-        } else {
-            setPropertyName('');
-        }
+        if (!propertyId || propertyId === 'new') return undefined;
+        let alive = true;
+        getPropertyById(propertyId)
+            .then((data) => alive && setFetched({ id: propertyId, title: data.title }))
+            .catch(() => alive && setFetched({ id: propertyId, title: 'Карточка житла' }));
+        return () => { alive = false; };
     }, [propertyId]);
+    const propertyName = propertyId === 'new'
+        ? 'Створення гніздечка'
+        : fetched.id === propertyId ? fetched.title : '';
 
     const handleLogout = () => {
         logout();
@@ -295,7 +296,7 @@ const Header = () => {
                                             onClick={() => togglePropertyType('LONG_TERM')}
                                         >
                                             <span className="cat-icon is-dark"><Icon name="clock" /></span>
-                                            <span className="cat-text">Тривала оренда</span>
+                                            <span className="cat-text"><span className="cat-long">Тривала оренда</span><span className="cat-short">1 міс.+</span></span>
                                         </div>
                                     </div>
                                 </div>
@@ -318,7 +319,7 @@ const Header = () => {
                                             min={today}
                                             value={heroSearch.check_in}
                                             onClick={(e) => {
-                                                try { e.currentTarget.showPicker?.(); } catch {}
+                                                try { e.currentTarget.showPicker?.(); } catch { /* браузер без showPicker */ }
                                             }}
                                             onChange={(e) => {
                                                 const v = e.target.value;
@@ -349,7 +350,7 @@ const Header = () => {
                                             min={heroSearch.check_in || today}
                                             value={heroSearch.check_out}
                                             onClick={(e) => {
-                                                try { e.currentTarget.showPicker?.(); } catch {}
+                                                try { e.currentTarget.showPicker?.(); } catch { /* браузер без showPicker */ }
                                             }}
                                             onChange={(e) => setHeroField('check_out', e.target.value)}
                                             style={overlayControlStyle}

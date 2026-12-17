@@ -1,0 +1,351 @@
+/* ===== Картка житла для гостя ===== */
+.rn-pd {
+    --pd-dark: #26382E;
+    --pd-green: #404C3D;
+    --pd-cream: #FFF6EC;
+    --pd-beige: #FFE4B9;
+    --pd-yellow: #FCC05F;
+    --pd-orange: #FA9B00;
+    --pd-shadow: 0 4px 4px rgba(0, 0, 0, .25);
+}
+
+/* назва + сердечко */
+.rn-pd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.rn-pd-heart {
+    flex-shrink: 0;
+    border: 0;
+    background: none;
+    color: var(--pd-dark);
+    font-size: 34px;
+    line-height: 1;
+    cursor: pointer;
+}
+.rn-pd-heart.is-on { color: #E2453C; }
+
+/* ---------- блок бронювання праворуч ---------- */
+.rn-pd-book {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px 18px;
+    border-radius: 40px;
+    background: #FFF0D9;
+    box-shadow: var(--pd-shadow);
+}
+.rn-pd-book__ok {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 12px;
+    border-radius: 999px;
+    background: #4CC45E;
+    color: var(--pd-dark);
+    font-size: 12px;
+}
+.rn-pd-book__heart {
+    position: absolute;
+    top: 8px;
+    right: 14px;
+    border: 0;
+    background: none;
+    color: var(--pd-dark);
+    font-size: 30px;
+    cursor: pointer;
+}
+.rn-pd-book__heart.is-on { color: #E2453C; }
+.rn-pd-book__unit { margin: 0; font-weight: 600; }
+
+.rn-pd-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.rn-pd-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 14px;
+    background: var(--pd-beige);
+    box-shadow: var(--pd-shadow);
+    color: var(--pd-orange);
+    cursor: pointer;
+}
+.rn-pd-field > span { display: flex; flex-direction: column; min-width: 0; color: var(--pd-dark); }
+.rn-pd-field b { font-size: 16px; font-weight: 600; }
+.rn-pd-field input,
+.rn-pd-field select {
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--pd-dark);
+    font: inherit;
+    font-size: 11px;
+    outline: none;
+}
+.rn-pd-field:focus-within { outline: 2px solid var(--pd-orange); }
+
+.rn-pd-price {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    padding: 8px 14px;
+    border: 1px solid var(--pd-dark);
+    border-radius: 16px;
+    font-size: 11px;
+}
+.rn-pd-price__big { color: var(--pd-orange); font-size: 30px; line-height: 1.1; }
+.rn-pd-price__note { font-size: 10px; }
+.rn-pd-book__next {
+    align-self: center;
+    padding: 10px 70px;
+    border: 0;
+    border-radius: 70px;
+    background: var(--pd-orange);
+    color: var(--pd-dark);
+    font: inherit;
+    font-size: 22px;
+    cursor: pointer;
+    box-shadow: var(--pd-shadow);
+}
+.rn-pd-error { margin: 0; color: #B3261E; font-size: 13px; text-align: center; }
+
+/* скасування */
+.rn-pd-cancel {
+    padding: 12px 14px 16px;
+    border-radius: 20px;
+    background: #FFF0D9;
+    box-shadow: var(--pd-shadow);
+}
+.rn-pd-cancel h3 {
+    margin: 0 0 6px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--pd-dark);
+    font-size: 15px;
+    font-weight: 500;
+}
+.rn-pd-cancel__line {
+    position: relative;
+    height: 58px;
+    /* пунктир рівно по центру — кружечки стоять на ньому */
+    background: linear-gradient(90deg, var(--pd-orange) 55%, transparent 0) 0 50% / 14px 2px repeat-x;
+}
+.rn-pd-cancel__line span { position: absolute; top: 50%; width: 0; height: 0; }
+.rn-pd-cancel__line span::before {
+    content: '';
+    position: absolute;
+    left: -6px;
+    top: -6px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--pd-orange);
+}
+.rn-pd-cancel__line i,
+.rn-pd-cancel__line small {
+    position: absolute;
+    left: 0;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+.rn-pd-cancel__line i {
+    bottom: 10px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--pd-yellow);
+    font-size: 11px;
+    font-style: normal;
+}
+.rn-pd-cancel__line small { top: 9px; font-size: 9px; }
+
+/* ---------- «Виберіть номер» ---------- */
+.rn-pd-rooms__head {
+    margin: 0;
+    padding: 10px 18px;
+    border-radius: 20px 20px 0 0;
+    background: var(--pd-orange);
+    color: var(--pd-dark);
+    font-size: 20px;
+    font-weight: 600;
+}
+.rn-pd-room {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    align-items: start;
+    gap: 12px;
+    padding: 12px;
+    background: #FFF0D9;
+    border-bottom: 3px solid var(--pd-beige);
+}
+.rn-pd-room:last-child { border-radius: 0 0 20px 20px; }
+.rn-pd-room.is-chosen { box-shadow: inset 0 0 0 2px var(--pd-orange); }
+.rn-pd-room__info img { display: block; width: 100%; aspect-ratio: 1.6; object-fit: cover; border-radius: 12px; }
+.rn-pd-room__info h3 { margin: 8px 0 6px; font-size: 16px; }
+.rn-pd-room__specs { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; }
+.rn-pd-room__specs span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--pd-beige);
+    color: var(--pd-dark);
+}
+.rn-pd-room__specs .rn-icon { color: var(--pd-orange); }
+.rn-pd-room__amen { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.rn-pd-room__amen span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border: 1px solid var(--pd-dark);
+    border-radius: 999px;
+    font-size: 10px;
+}
+.rn-pd-room__amen .rn-icon { color: var(--pd-orange); }
+.rn-pd-room__tariff {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 150px;
+    padding: 12px 14px;
+    border-radius: 0 20px 0 60px;
+    background: var(--pd-green);
+    color: var(--pd-cream);
+    font-size: 13px;
+}
+.rn-pd-room__tariff ul { margin: 0; padding-left: 18px; }
+.rn-pd-room__price { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 4px; }
+.rn-pd-room__price b { padding: 2px 12px; border-radius: 999px; background: var(--pd-cream); color: var(--pd-dark); font-size: 18px; }
+.rn-pd-room__price small { font-size: 10px; }
+.rn-pd-room__price button {
+    margin-top: auto;
+    padding: 5px 22px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--pd-yellow);
+    color: var(--pd-dark);
+    font: inherit;
+    cursor: pointer;
+}
+
+/* ---------- «Є запитання?» ---------- */
+.rn-pd-ask {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: 640px;
+    padding: 10px 14px;
+    border-radius: 0 60px 60px 60px;
+    background: #FFF0D9;
+    box-shadow: var(--pd-shadow);
+}
+.rn-pd-ask__avatar {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--pd-beige);
+    color: var(--pd-dark);
+}
+.rn-pd-ask button {
+    flex: 1;
+    padding: 18px 20px;
+    border: 0;
+    border-radius: 24px;
+    background: var(--pd-yellow);
+    color: var(--pd-dark);
+    font: inherit;
+    font-size: 18px;
+    font-weight: 600;
+    text-align: left;
+}
+.rn-pd-ask button:disabled { cursor: not-allowed; opacity: .85; }
+
+/* ---------- шторка бронювання (лише телефон) ---------- */
+.rn-pd-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(66px + env(safe-area-inset-bottom));
+    z-index: 1500;
+    padding: 18px 12px 10px;
+    border-radius: 60px 60px 0 0;
+    background: linear-gradient(180deg, #FFEFD6, #FFE4B9);
+    box-shadow: 0 -4px 10px rgba(0, 0, 0, .15);
+}
+.rn-pd-sheet__toggle {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 60px;
+    height: 30px;
+    border: 0;
+    border-radius: 0 0 12px 12px;
+    background: #129A4D;
+    color: #FFF6EC;
+    transform: translateX(-50%) rotate(180deg); /* згорнуто — стрілка вгору */
+    transform-origin: 50% 50%;
+    border-radius: 12px 12px 0 0;
+}
+.rn-pd-sheet.is-open .rn-pd-sheet__toggle { transform: translateX(-50%); border-radius: 0 0 12px 12px; }
+.rn-pd-sheet__bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.rn-pd-sheet__bar .rn-pd-price { flex: 1; align-items: flex-start; padding: 4px 10px; border-color: var(--pd-orange); }
+.rn-pd-sheet__bar .rn-pd-price__big { font-size: 22px; }
+.rn-pd-sheet__book {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 16px;
+    border: 0;
+    border-radius: 40px;
+    background: linear-gradient(180deg, #FFB332, #FA7A00);
+    color: #FFF6EC;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    box-shadow: var(--pd-shadow);
+}
+.rn-pd-sheet__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 55vh;
+    overflow-y: auto;
+    margin-top: 10px;
+    padding: 10px;
+    border-radius: 20px 20px 0 0;
+    background: rgba(252, 192, 95, .68);
+}
+.rn-pd-sheet__body .rn-pd-cancel { background: #FFE9C4; }
+
+/* ---------- телефон: картка житла (і власника теж) ---------- */
+@media (max-width: 768px) {
+    html .rn-pv { padding-top: 0; padding-bottom: 120px; }
+    html .rn-pv-hero { height: 240px; }
+    html .rn-pv-hero__top { padding: 16px 0 0; }
+    html .rn-pv-crumbs { display: none; }
+    html .rn-pv__layout { display: block; padding: 10px 14px 20px; }
+    html .rn-pv-title { font-size: 22px; }
+    html .rn-pv-h2 { font-size: 20px; }
+    html .rn-pv-row { flex-direction: column; gap: 10px; }
+    html .rn-pv-home__item { width: 64px; height: 64px; font-size: 9px; }
+    html .rn-pv-rules { grid-template-columns: 1fr 1fr; gap: 8px; }
+    html .rn-pv-rules__col { display: contents; }
+    html .rn-pv-rule { font-size: 12px; padding: 10px 12px; }
+    html .rn-pv-rule--tall { grid-column: 1 / -1; }
+    html .rn-pv-review-track { grid-auto-columns: 70%; }
+    html .rn-pv-review__text { font-size: 12px; }
+    html .rn-pv-extra { font-size: 13px; }
+
+    .rn-pd-room { grid-template-columns: 1fr; }
+    .rn-pd-room__tariff { border-radius: 0 0 0 40px; }
+    .rn-pd-ask button { padding: 12px 16px; font-size: 15px; }
+    .rn-pd-ask__avatar { width: 44px; height: 44px; }
+}
+
+.app-layout:has(.rn-pd) .top-nav { background-color: rgba(38, 56, 46, .34); }
+.app-layout:has(.rn-pd) .top-nav .breadcrumbs { display: none; } /* крихти вже є на фото */
+.rn-pd-instr { margin: 4px 0 0; padding-left: 18px; }

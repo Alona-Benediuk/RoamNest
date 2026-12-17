@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import logoMark from '../../assets/logo-watermark.png';
 import Icon from '../common/Icon';
 import { updateProfile } from '../../api/profile';
 
@@ -65,6 +66,8 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, children }) =
 
     return (
         <aside className="rn-cab-side">
+            {/* логотип-водяний знак (видно лише на телефоні) */}
+            <img className="rn-cab-side__mark" src={logoMark} alt="" aria-hidden="true" />
             <div className="rn-cab-side__avatar">
                 {profile.avatar
                     ? <img src={profile.avatar} alt="" />

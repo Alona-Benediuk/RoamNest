@@ -6,6 +6,7 @@ import { getMyBookings } from '../api/bookings';
 import { getPropertyById } from '../api/properties';
 import { asList, mainImage } from '../components/cabinet/useCabinetData';
 import Icon from '../components/common/Icon';
+import placeholder from '../assets/property-placeholder.jpg';
 import './MyReviews.css';
 
 const HOURS_48 = 48 * 60 * 60 * 1000;
@@ -49,7 +50,7 @@ const ReviewCard = ({ review, booking, place, onSaved, onDeleted }) => {
     return (
         <article className={`rn-review ${editable ? 'rn-review--editable' : ''}`}>
             <div className="rn-review__media">
-                <img src={mainImage(place)} alt="" />
+                <img src={mainImage(place) || placeholder} alt="" />
                 {editable && (
                     <button type="button" className="rn-review__trash" onClick={remove} aria-label="Видалити відгук">
                         <Icon name="trash" size="22" />
@@ -119,24 +120,13 @@ const ReviewCard = ({ review, booking, place, onSaved, onDeleted }) => {
     );
 };
 
-const MyReviews = () => {
+// Список моїх відгуків
+export const MyReviewsList = () => {
     const { user } = useAuth();
-    const navigate = useNavigate();
     const [reviews, setReviews] = useState([]);
     const [bookings, setBookings] = useState({});
     const [places, setPlaces] = useState({});
     const [loading, setLoading] = useState(true);
-
-    // висота шапки сайту → CSS-змінна, щоб вкладка «Мої відгуки» стикувалась із нею
-    useEffect(() => {
-        const nav = document.querySelector('.top-nav');
-        if (!nav) return undefined;
-        const update = () => document.documentElement.style.setProperty('--rn-nav-h', `${nav.offsetHeight}px`);
-        update();
-        const ro = new ResizeObserver(update);
-        ro.observe(nav);
-        return () => ro.disconnect();
-    }, []);
 
     useEffect(() => {
         if (!user) return;
@@ -163,6 +153,45 @@ const MyReviews = () => {
     const onDeleted = (id) => setReviews((list) => list.filter((r) => r.id !== id));
 
     return (
+        <>
+            {loading && <p className="rn-reviews__empty">Завантаження…</p>}
+            {!loading && reviews.length === 0 && (
+                <p className="rn-reviews__empty">
+                    Ви ще не залишали відгуків. Відгук можна залишити в кабінеті, в «Історії» завершених бронювань.
+                </p>
+            )}
+            <div className="rn-reviews__track">
+                {reviews.map((r) => {
+                    const booking = bookings[r.booking];
+                    return (
+                        <ReviewCard
+                            key={r.id}
+                            review={r}
+                            booking={booking}
+                            place={places[booking?.property_id]}
+                            onSaved={onSaved}
+                            onDeleted={onDeleted}
+                        />
+                    );
+                })}
+            </div>
+        </>
+    );
+};
+
+const MyReviews = () => {
+    const navigate = useNavigate();
+    useEffect(() => {
+        const nav = document.querySelector('.top-nav');
+        if (!nav) return undefined;
+        const update = () => document.documentElement.style.setProperty('--rn-nav-h', `${nav.offsetHeight}px`);
+        update();
+        const ro = new ResizeObserver(update);
+        ro.observe(nav);
+        return () => ro.disconnect();
+    }, []);
+
+    return (
         <div className="rn-reviews">
             <h1 className="rn-reviews__heading">Мої відгуки</h1>
 
@@ -176,27 +205,7 @@ const MyReviews = () => {
             </div>
 
             <div className="rn-reviews__panel">
-                {loading && <p className="rn-reviews__empty">Завантаження…</p>}
-                {!loading && reviews.length === 0 && (
-                    <p className="rn-reviews__empty">
-                        Ви ще не залишали відгуків. Відгук можна залишити в кабінеті, в «Історії» завершених бронювань.
-                    </p>
-                )}
-                <div className="rn-reviews__track">
-                    {reviews.map((r) => {
-                        const booking = bookings[r.booking];
-                        return (
-                            <ReviewCard
-                                key={r.id}
-                                review={r}
-                                booking={booking}
-                                place={places[booking?.property_id]}
-                                onSaved={onSaved}
-                                onDeleted={onDeleted}
-                            />
-                        );
-                    })}
-                </div>
+                <MyReviewsList />
             </div>
         </div>
     );

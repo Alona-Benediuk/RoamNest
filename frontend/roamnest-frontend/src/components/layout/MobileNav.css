@@ -1,0 +1,44 @@
+/* ===== Нижня панель (лише телефон) ===== */
+.rn-mnav { display: none; }
+
+@media (max-width: 768px) {
+    .rn-mnav {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 2000;
+        display: grid;
+        grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr;
+        gap: 6px;
+        padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+        background: rgba(255, 228, 185, .85);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        box-shadow: 0 -2px 8px rgba(0, 0, 0, .12);
+    }
+    .rn-mnav__item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1px;
+        min-height: 54px;
+        border-radius: 10px;
+        background: linear-gradient(180deg, #129A4D, #0B7A3B);
+        color: #FFF6EC;
+        font-size: 11px;
+        text-decoration: none;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, .2);
+    }
+    .rn-mnav__item--logo { font-size: 15px; font-weight: 700; }
+    .rn-mnav__item.is-active {
+        background: linear-gradient(180deg, #FA9B00, #FFC85C);
+        color: #26382E;
+    }
+    .rn-mnav__item:focus-visible { outline: 2px solid #26382E; outline-offset: 2px; }
+
+    /* вміст не ховається під панеллю */
+    .app-layout { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
+
+}

@@ -42,6 +42,7 @@ function App() {
                         <Route element={<ProtectedRoute allowedRoles={['USER', 'OWNER', 'ADMIN']} />}>
                             <Route element={<Layout />}>
                                 <Route path="/profile" element={<Profile />} />
+                                <Route path="/trips" element={<Profile view="trips" />} />
                                 <Route path="/my-reviews" element={<MyReviews />} />
                                 <Route path="/checkout" element={<BookingCheckout />} />
                             </Route>

@@ -5,6 +5,7 @@ import PropertyListItem from '../components/property/PropertyListItem';
 import FiltersSidebar from '../components/property/FiltersSidebar';
 import SearchMap from '../components/search/SearchMap';
 import Icon from '../components/common/Icon';
+import useIsMobile from '../hooks/useIsMobile';
 import './Search.css';
 
 const PAGE_SIZE = 5;
@@ -153,6 +154,8 @@ const Search = () => {
     const [loading, setLoading] = useState(true);
     const [filters, setFilters] = useState({});
     const [page, setPage] = useState(0);
+    const [showFilters, setShowFilters] = useState(false); // панель фільтрів на телефоні
+    const isMobile = useIsMobile();
 
     const [topSearch, setTopSearch] = useState(() => ({
         q: searchParams.get('city') || searchParams.get('q') || '',
@@ -329,6 +332,73 @@ const Search = () => {
         zIndex: 2,
     };
 
+
+    // поля пошуку (на комп’ютері — у рядку, на телефоні — колонкою біля карти)
+    const checkInField = (
+        <SearchField
+            icon="checkIn"
+            label="В'їзд"
+            value={formatDate(topSearch.check_in)}
+        >
+            <input
+                type="date"
+                className="rn-date-overlay"
+                min={today}
+                value={topSearch.check_in}
+                onClick={(e) => {
+                    try { e.currentTarget.showPicker?.(); } catch { /* браузер без showPicker */ }
+                }}
+                onChange={(e) => {
+                    const v = e.target.value;
+                    setTopSearch((prev) => ({
+                        ...prev,
+                        check_in: v,
+                        check_out: prev.check_out && v >= prev.check_out ? '' : prev.check_out,
+                    }));
+                    setPage(0);
+                }}
+                style={overlayStyle}
+            />
+        </SearchField>
+    );
+    const checkOutField = (
+        <SearchField
+            icon="checkOut"
+            label="Виїзд"
+            value={formatDate(topSearch.check_out)}
+        >
+            <input
+                type="date"
+                className="rn-date-overlay"
+                min={topSearch.check_in || today}
+                value={topSearch.check_out}
+                onClick={(e) => {
+                    try { e.currentTarget.showPicker?.(); } catch { /* браузер без showPicker */ }
+                }}
+                onChange={(e) => setTopField('check_out', e.target.value)}
+                style={overlayStyle}
+            />
+        </SearchField>
+    );
+    const guestsField = (
+        <SearchField
+            icon="people"
+            label="Кількість"
+            value={formatGuests(topSearch.guests)}
+        >
+            <select
+                value={topSearch.guests}
+                onChange={(e) => setTopField('guests', e.target.value)}
+                style={overlayStyle}
+            >
+                <option value="">Будь-яка</option>
+                {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={String(n)}>{formatGuests(n)}</option>
+                ))}
+            </select>
+        </SearchField>
+    );
+
     return (
         <div className="rn-search">
             <style>{`
@@ -345,88 +415,91 @@ const Search = () => {
             `}</style>
 
             <div className="rn-search__inner">
-                <div className="rn-search-bar">
-                    <label className="rn-search-bar__input">
-                        <span className="rn-search-bar__icon is-dark"><Icon name="search" /></span>
-                        <input
-                            type="text"
-                            placeholder="Країна, місто, адреса..."
-                            aria-label="Країна, місто, адреса"
-                            value={topSearch.q}
-                            onChange={(e) => setTopField('q', e.target.value)}
-                        />
-                    </label>
+                {isMobile ? (
+                    <>
+                        {/* ---------- телефон: пошук + карта зверху ---------- */}
+                        <div className="rn-msearch">
+                            <div className="rn-msearch__row">
+                                <label className="rn-search-bar__input">
+                                    <span className="rn-search-bar__icon is-dark"><Icon name="search" /></span>
+                                    <input
+                                        type="text"
+                                        placeholder="Країна, місто, адреса..."
+                                        aria-label="Країна, місто, адреса"
+                                        value={topSearch.q}
+                                        onChange={(e) => setTopField('q', e.target.value)}
+                                    />
+                                </label>
+                                <button type="button" className="rn-msearch__go" aria-label="Шукати" onClick={() => setPage(0)}>
+                                    <Icon name="arrowRight" size="26" />
+                                </button>
+                            </div>
+                            <div className="rn-msearch__grid">
+                                <div className="rn-msearch__fields">
+                                    {guestsField}
+                                    {checkInField}
+                                    {checkOutField}
+                                </div>
+                                <div className="rn-msearch__map"><SearchMap properties={filtered} /></div>
+                            </div>
+                        </div>
+                        <div className="rn-msearch__tools">
+                            <button type="button" className="rn-msearch__filters" onClick={() => setShowFilters(true)}>Фільтри</button>
+                            <label className="rn-msearch__sort">
+                                <select
+                                    value={filters.ordering || ''}
+                                    onChange={(e) => handleFiltersChange({ ...filters, ordering: e.target.value })}
+                                    aria-label="Сортування"
+                                >
+                                    <option value="">Сортування</option>
+                                    <option value="price">Спочатку дешевші</option>
+                                    <option value="-price">Спочатку дорожчі</option>
+                                </select>
+                                <Icon name="chevronDown" size="22" />
+                            </label>
+                        </div>
+                        {showFilters && (
+                            <div className="rn-msheet" role="dialog" aria-modal="true" aria-label="Фільтри">
+                                <div className="rn-msheet__head">
+                                    <b>Фільтри</b>
+                                    <button type="button" className="rn-msheet__close" onClick={() => setShowFilters(false)} aria-label="Застосувати і закрити">
+                                        <Icon name="arrowDown" size="26" />
+                                    </button>
+                                    <button type="button" className="rn-msheet__clear" onClick={() => handleFiltersChange({})}>Очистити</button>
+                                </div>
+                                <FiltersSidebar selected={filters} onChange={handleFiltersChange} />
+                            </div>
+                        )}
+                    </>
+                ) : (
+                    <>
+                    <div className="rn-search-bar">
+                        <label className="rn-search-bar__input">
+                            <span className="rn-search-bar__icon is-dark"><Icon name="search" /></span>
+                            <input
+                                type="text"
+                                placeholder="Країна, місто, адреса..."
+                                aria-label="Країна, місто, адреса"
+                                value={topSearch.q}
+                                onChange={(e) => setTopField('q', e.target.value)}
+                            />
+                        </label>
 
-                    <SearchField
-                        icon="checkIn"
-                        label="В'їзд"
-                        value={formatDate(topSearch.check_in)}
-                    >
-                        <input
-                            type="date"
-                            className="rn-date-overlay"
-                            min={today}
-                            value={topSearch.check_in}
-                            onClick={(e) => {
-                                try { e.currentTarget.showPicker?.(); } catch {}
-                            }}
-                            onChange={(e) => {
-                                const v = e.target.value;
-                                setTopSearch((prev) => ({
-                                    ...prev,
-                                    check_in: v,
-                                    check_out: prev.check_out && v >= prev.check_out ? '' : prev.check_out,
-                                }));
-                                setPage(0);
-                            }}
-                            style={overlayStyle}
-                        />
-                    </SearchField>
+                        {checkInField}
+                        {checkOutField}
+                        {guestsField}
+                    </div>
 
-                    <SearchField
-                        icon="checkOut"
-                        label="Виїзд"
-                        value={formatDate(topSearch.check_out)}
-                    >
-                        <input
-                            type="date"
-                            className="rn-date-overlay"
-                            min={topSearch.check_in || today}
-                            value={topSearch.check_out}
-                            onClick={(e) => {
-                                try { e.currentTarget.showPicker?.(); } catch {}
-                            }}
-                            onChange={(e) => setTopField('check_out', e.target.value)}
-                            style={overlayStyle}
-                        />
-                    </SearchField>
-
-                    <SearchField
-                        icon="people"
-                        label="Кількість"
-                        value={formatGuests(topSearch.guests)}
-                    >
-                        <select
-                            value={topSearch.guests}
-                            onChange={(e) => setTopField('guests', e.target.value)}
-                            style={overlayStyle}
-                        >
-                            <option value="">Будь-яка</option>
-                            {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => (
-                                <option key={n} value={String(n)}>{formatGuests(n)}</option>
-                            ))}
-                        </select>
-                    </SearchField>
-                </div>
-
-                <div className="rn-search__toolbar">
-                    <button type="button" className="rn-search__back" onClick={() => navigate(-1)}>
-                        <span aria-hidden="true">↩</span> Назад
-                    </button>
-                    {!loading && (
-                        <span className="rn-search__count">Знайдено варіантів: {filtered.length}</span>
-                    )}
-                </div>
+                    <div className="rn-search__toolbar">
+                        <button type="button" className="rn-search__back" onClick={() => navigate(-1)}>
+                            <span aria-hidden="true">↩</span> Назад
+                        </button>
+                        {!loading && (
+                            <span className="rn-search__count">Знайдено варіантів: {filtered.length}</span>
+                        )}
+                    </div>
+                    </>
+                )}
 
                 <div className="rn-search__layout">
                     <section className="rn-search__results" aria-label="Результати пошуку">
@@ -471,10 +544,12 @@ const Search = () => {
                         )}
                     </section>
 
-                    <div className="rn-search__sidebar">
-                        <SearchMap properties={filtered} />
-                        <FiltersSidebar selected={filters} onChange={handleFiltersChange} />
-                    </div>
+                    {!isMobile && (
+                        <div className="rn-search__sidebar">
+                            <SearchMap properties={filtered} />
+                            <FiltersSidebar selected={filters} onChange={handleFiltersChange} />
+                        </div>
+                    )}
                 </div>
             </div>
         </div>
