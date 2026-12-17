@@ -35,3 +35,8 @@ DATABASES = {
         },
     }
 }
+
+# Use this fast password hasher only to speed up tests.
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.MD5PasswordHasher",
+]

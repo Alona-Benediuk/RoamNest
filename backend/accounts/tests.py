@@ -19,6 +19,8 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from bookings.models import Booking
 from payments.models import Payment
@@ -179,6 +181,7 @@ class AdminUserReadTests(TestCase):
 class AuthenticationThrottleTests(TestCase):
     def setUp(self):
         cache.clear()
+        self.addCleanup(cache.clear)
         self.client = APIClient()
 
     def test_login_is_limited_to_ten_requests_per_minute_per_ip(self):
@@ -223,6 +226,7 @@ class AuthenticationThrottleTests(TestCase):
 class RegisterEmailUniquenessAPITests(TestCase):
     def setUp(self):
         cache.clear()
+        self.addCleanup(cache.clear)
         self.client = APIClient()
         self.payload = {
             "first_name": "Test",
@@ -277,10 +281,9 @@ class RegisterEmailUniquenessAPITests(TestCase):
     "The email concurrency constraint test requires PostgreSQL.",
 )
 class ConcurrentRegisterEmailUniquenessTests(TransactionTestCase):
-    reset_sequences = True
-
     def setUp(self):
         cache.clear()
+        self.addCleanup(cache.clear)
 
     def test_concurrent_duplicate_email_returns_one_201_and_one_400(self):
         validation_barrier = Barrier(2)
@@ -330,8 +333,76 @@ class ConcurrentRegisterEmailUniquenessTests(TransactionTestCase):
         )
 
 
+class AuthenticationTokenTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client = APIClient()
+
+    def login(self, role=Profile.Role.USER):
+        user = User.objects.create_user(
+            username=f"jwt_{role}", email=f"jwt_{role}@example.com", password="safe-password",
+        )
+        Profile.objects.create(user=user, role=role)
+        response = self.client.post(
+            reverse("login"), {"email": user.email, "password": "safe-password"}, format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        return user, response.data
+
+    def test_login_returns_tokens_for_each_profile_role(self):
+        for role in (Profile.Role.USER, Profile.Role.OWNER, Profile.Role.ADMIN):
+            with self.subTest(role=role):
+                user, data = self.login(role)
+                self.assertEqual(data["user"]["role"], role)
+                self.assertEqual(data["user"]["id"], user.pk)
+                refresh = RefreshToken(data["refresh"])
+                self.assertTrue(OutstandingToken.objects.filter(user=user, jti=refresh["jti"]).exists())
+                me = self.client.get(reverse("me"), HTTP_AUTHORIZATION=f"Bearer {data['access']}")
+                self.assertEqual(me.status_code, 200)
+                self.assertEqual(me.data["id"], user.pk)
+                self.assertEqual(me.data["role"], role)
+
+    def test_refresh_issues_new_access_and_logout_blacklists_refresh(self):
+        user, data = self.login()
+        payload = {"refresh": data["refresh"]}
+        jti = RefreshToken(data["refresh"])["jti"]
+        refreshed = self.client.post(reverse("token_refresh"), payload, format="json")
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertNotEqual(refreshed.data["access"], data["access"])
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refreshed.data['access']}")
+        me = self.client.get(reverse("me"))
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.data["id"], user.pk)
+        self.assertFalse(BlacklistedToken.objects.filter(token__jti=jti).exists())
+        logout = self.client.post(reverse("logout"), payload, format="json")
+        self.assertEqual(logout.status_code, 200)
+        self.assertTrue(BlacklistedToken.objects.filter(token__user=user, token__jti=jti).exists())
+        self.client.credentials()
+        rejected = self.client.post(reverse("token_refresh"), payload, format="json")
+        self.assertEqual(rejected.status_code, 401)
+        self.assertNotIn("access", rejected.data)
+
+    def test_deactivation_blocks_login_and_existing_tokens(self):
+        user, data = self.login()
+        User.objects.filter(pk=user.pk).update(is_active=False)
+        denied = self.client.post(
+            reverse("login"), {"email": user.email, "password": "safe-password"}, format="json",
+        )
+        self.assertEqual(denied.status_code, 401)
+        self.assertEqual(denied.data["detail"], "Invalid email or password.")
+        me = self.client.get(reverse("me"), HTTP_AUTHORIZATION=f"Bearer {data['access']}")
+        self.assertEqual(me.status_code, 401)
+        refresh = self.client.post(reverse("token_refresh"), {"refresh": data["refresh"]}, format="json")
+        self.assertEqual(refresh.status_code, 401)
+        self.assertNotIn("access", refresh.data)
+        self.assertEqual(OutstandingToken.objects.filter(user=user).count(), 1)
+
+
 class MissingUserProfileAPITests(TestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.user = User.objects.create_user(
             username="profile_missing_user",
             email="profile-missing@example.com",

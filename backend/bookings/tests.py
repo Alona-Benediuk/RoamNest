@@ -8,7 +8,7 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.db import close_old_connections, connection, transaction
+from django.db import close_old_connections, connection, connections, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -264,51 +264,71 @@ class CapacityBookingAPITests(APITestCase):
         )
         self.assertLess(abs((serialized - expected).total_seconds()), 0.001)
 
-    def test_hotel_creation_uses_peak_not_all_overlapping_bookings(self):
-        self.add_booking(self.start, self.start + timedelta(days=1))
-        self.add_booking(
-            self.start + timedelta(days=1),
-            self.start + timedelta(days=2),
-        )
-
+    def assert_booking_created(self, start, end, guests=1):
         response = self.client.post(
             reverse("booking-list"),
-            self.booking_payload(
-                self.start + timedelta(days=2),
-                self.start + timedelta(days=4),
-            ),
+            self.booking_payload(start, end, guests=guests),
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        booking = Booking.objects.get(pk=response.data["id"])
+        self.assertEqual(booking.rental_unit_id, self.unit.pk)
+        self.assertEqual(booking.check_in, start)
+        self.assertEqual(booking.check_out, end)
+        self.assertEqual(booking.guests, guests)
+        self.assertEqual(booking.status, Booking.Status.PENDING)
+
+    def test_creation_requires_published_property_and_unit(self):
+        payload = self.booking_payload(self.start, self.start + timedelta(days=1))
+        for state, published, reason in (
+            (Property.Status.NEW, True, "This property is not published."),
+            (Property.Status.INACTIVE, True, "This property is not published."),
+            (Property.Status.PUBLISHED, False, "This rental unit is not available for booking."),
+        ):
+            with self.subTest(state=state, published=published):
+                Property.objects.filter(pk=self.property.pk).update(status=state)
+                RentalUnit.objects.filter(pk=self.unit.pk).update(is_published=published)
+                response = self.client.post(reverse("booking-list"), payload, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data["rental_unit"], [reason])
+                self.assertFalse(Booking.objects.exists())
+
+    def test_creation_requires_guest_profile(self):
+        payload = self.booking_payload(self.start, self.start + timedelta(days=1))
+        for role in (Profile.Role.OWNER, Profile.Role.ADMIN, None):
+            with self.subTest(role=role):
+                user = User.objects.create_user(username=f"create_{role}", email=f"create_{role}@example.com")
+                if role:
+                    Profile.objects.create(user=user, role=role)
+                self.client.force_authenticate(user)
+                response = self.client.post(reverse("booking-list"), payload, format="json")
+                self.assertEqual(response.status_code, 403)
+                reason = "Only guests can create bookings." if role else "User profile not found."
+                self.assertEqual(response.data["detail"], reason)
+                self.assertFalse(Booking.objects.exists())
+
+    def test_hotel_creation_uses_peak_not_all_overlapping_bookings(self):
+        middle = self.start + timedelta(days=1)
+        end = self.start + timedelta(days=2)
+        self.add_booking(self.start, middle)
+        self.add_booking(middle, end)
+
+        self.assert_booking_created(self.start, end)
+        self.assert_booking_created(end, self.start + timedelta(days=4))
 
     def test_hostel_creation_counts_guests_active_on_each_night(self):
         self.property.property_type = Property.PropertyType.HOSTEL
         self.property.save(update_fields=["property_type"])
         self.unit.rooms_count = 4
         self.unit.save(update_fields=["rooms_count"])
-        self.add_booking(
-            self.start,
-            self.start + timedelta(days=1),
-            guests=3,
-        )
-        self.add_booking(
-            self.start + timedelta(days=1),
-            self.start + timedelta(days=2),
-            guests=3,
-        )
+        middle = self.start + timedelta(days=1)
+        end = self.start + timedelta(days=2)
+        self.add_booking(self.start, middle, guests=3)
+        self.add_booking(middle, end, guests=3)
 
-        response = self.client.post(
-            reverse("booking-list"),
-            self.booking_payload(
-                self.start + timedelta(days=2),
-                self.start + timedelta(days=4),
-                guests=2,
-            ),
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assert_booking_created(self.start, end, guests=1)
+        self.assert_booking_created(end, self.start + timedelta(days=4), guests=2)
 
     def test_non_capacity_types_keep_one_booking_per_overlapping_period(self):
         self.property.property_type = Property.PropertyType.APARTMENT
@@ -545,29 +565,20 @@ class CapacityBookingAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_inactive_statuses_do_not_block_capacity_booking(self):
-        for booking_status in (
+        inactive_statuses = (
             Booking.Status.CANCELLED,
             Booking.Status.REJECTED,
             Booking.Status.COMPLETED,
             Booking.Status.NO_SHOW,
-        ):
-            with self.subTest(booking_status=booking_status):
-                self.add_booking(
-                    self.start,
-                    self.start + timedelta(days=2),
-                    booking_status=booking_status,
-                )
-
-        response = self.client.post(
-            reverse("booking-list"),
-            self.booking_payload(
-                self.start + timedelta(days=1),
-                self.start + timedelta(days=3),
-            ),
-            format="json",
         )
+        for index, booking_status in enumerate(inactive_statuses):
+            with self.subTest(booking_status=booking_status):
+                start = self.start + timedelta(days=3 * index)
+                end = start + timedelta(days=2)
+                self.add_booking(start, end, booking_status=Booking.Status.CONFIRMED)
+                self.add_booking(start, end, booking_status=booking_status)
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+                self.assert_booking_created(start + timedelta(days=1), end + timedelta(days=1))
 
     def test_pending_and_confirmed_bookings_both_consume_rooms(self):
         self.add_booking(
@@ -800,7 +811,7 @@ class ConcurrentAPIRequestMixin:
             except Exception as error:
                 return error
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=len(requests)) as executor:
             futures = [
@@ -818,8 +829,6 @@ class ConcurrentCapacityBookingTests(
     ConcurrentAPIRequestMixin,
     TransactionTestCase,
 ):
-    reset_sequences = True
-
     def setUp(self):
         self.guest = User.objects.create_user(
             username="lock_guest",
@@ -888,7 +897,7 @@ class ConcurrentCapacityBookingTests(
                         status=Booking.Status.PENDING,
                     )
             finally:
-                close_old_connections()
+                connections.close_all()
 
         def second_request():
             close_old_connections()
@@ -907,7 +916,7 @@ class ConcurrentCapacityBookingTests(
                         guests=1,
                     )
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             first = executor.submit(first_request)
@@ -1008,7 +1017,7 @@ class ConcurrentCapacityBookingTests(
                     format="json",
                 ).status_code
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             first = executor.submit(send_booking, self.unit)
@@ -1647,6 +1656,76 @@ class OwnerBookingPaymentAPITests(APITestCase):
             payout_before,
         )
 
+    def cancel_confirmed(self, actor):
+        self.client.force_authenticate(actor)
+        if actor == self.owner:
+            return self.client.patch(self.url, {"status": Booking.Status.CANCELLED}, format="json")
+        return self.client.post(reverse("booking-cancel", args=[self.booking.pk]))
+
+    def test_paid_cancellation_on_or_after_arrival_preserves_all_records(self):
+        payment, payout = self.prepare_confirmed_payment_and_payout()
+        before = (
+            Booking.objects.filter(pk=self.booking.pk).values().get(),
+            Payment.objects.filter(pk=payment.pk).values().get(),
+            Payout.objects.filter(pk=payout.pk).values().get(),
+        )
+        for actor in (self.guest, self.owner):
+            for offset in (0, 1):
+                with self.subTest(actor=actor.username, offset=offset):
+                    today = self.booking.check_in + timedelta(days=offset)
+                    with patch("payments.services.timezone.localdate", return_value=today):
+                        response = self.cancel_confirmed(actor)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.data["detail"], "Refund is available only before check-in.")
+                    self.assert_booking_financial_records_unchanged(payment, payout, *before)
+
+    def test_confirmed_cancellation_without_paid_payment_requires_future_arrival(self):
+        self.booking.status = Booking.Status.CONFIRMED
+        self.booking.save(update_fields=["status"])
+        for actor in (self.guest, self.owner):
+            for payment_status in (None, Payment.Status.FAILED):
+                with self.subTest(actor=actor.username, payment=payment_status), transaction.atomic():
+                    if payment_status:
+                        self.add_payment(payment_status)
+                    payments = list(Payment.objects.values())
+                    before = Booking.objects.values().get()
+                    arrival = self.booking.check_in
+                    with patch("payments.services.timezone.localdate", return_value=arrival):
+                        denied = self.cancel_confirmed(actor)
+                    self.assertEqual(denied.status_code, 400)
+                    self.assertEqual(denied.data["detail"], "Refund is available only before check-in.")
+                    self.assertEqual(Booking.objects.values().get(), before)
+                    self.assertEqual(list(Payment.objects.values()), payments)
+                    self.assertFalse(Payout.objects.exists())
+
+                    with patch("payments.services.timezone.localdate", return_value=arrival - timedelta(days=1)):
+                        allowed = self.cancel_confirmed(actor)
+                    self.assertEqual(allowed.status_code, 200)
+                    self.assertEqual(Booking.objects.get(pk=self.booking.pk).status, Booking.Status.CANCELLED)
+                    self.assertEqual(list(Payment.objects.values()), payments)
+                    self.assertFalse(Payout.objects.exists())
+                    transaction.set_rollback(True)
+
+    def test_owner_transition_dates_are_inclusive(self):
+        self.booking.status = Booking.Status.CONFIRMED
+        self.booking.save(update_fields=["status"])
+        for target, boundary, reason in (
+            (Booking.Status.COMPLETED, self.booking.check_out, "Booking can be completed only after check-out."),
+            (Booking.Status.NO_SHOW, self.booking.check_in, "No-show can be marked on or after check-in date."),
+        ):
+            with self.subTest(target=target), transaction.atomic():
+                payload = {"status": target}
+                with patch("bookings.views.timezone.localdate", return_value=boundary - timedelta(days=1)):
+                    denied = self.client.patch(self.url, payload, format="json")
+                self.assertEqual(denied.status_code, 400)
+                self.assertEqual(denied.data["detail"], reason)
+                self.assertEqual(Booking.objects.get(pk=self.booking.pk).status, Booking.Status.CONFIRMED)
+                with patch("bookings.views.timezone.localdate", return_value=boundary):
+                    allowed = self.client.patch(self.url, payload, format="json")
+                self.assertEqual(allowed.status_code, 200)
+                self.assertEqual(Booking.objects.get(pk=self.booking.pk).status, target)
+                transaction.set_rollback(True)
+
     def test_guest_cancellation_refunds_payment_and_cancels_payout(self):
         self.add_default_card()
         confirmation = self.confirm()
@@ -2065,8 +2144,6 @@ class ConcurrentBookingPaymentAPITests(
     ConcurrentAPIRequestMixin,
     TransactionTestCase,
 ):
-    reset_sequences = True
-
     def setUp(self):
         self.guest = User.objects.create_user(
             username="concurrent_pay_guest",
