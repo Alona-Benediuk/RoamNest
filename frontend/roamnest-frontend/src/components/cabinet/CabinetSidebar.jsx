@@ -3,6 +3,7 @@ import Icon from '../common/Icon';
 import { updateProfile } from '../../api/profile';
 import axiosClient from '../../api/axiosClient';
 import CardModal from './CardModal';
+import ChangePasswordModal from './ChangePasswordModal';
 
 const GENDER = { FEMALE: 'Жіноча', MALE: 'Чоловіча', OTHER: 'Інше' };
 const EMPTY = 'Не вказано';
@@ -60,6 +61,7 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged
 
     const [cards, setCards] = useState([]);
     const [cardModalOpen, setCardModalOpen] = useState(false);
+    const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
     const loadCards = async () => {
         if (isOwner) {
@@ -209,10 +211,16 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged
             <div className="rn-cab-side__buttons">{children}</div>
 
             <div className="rn-cab-side__bottom">
-                <button type="button" className="rn-cab-link" title="Зміна пароля з'явиться пізніше">
+                <button
+                    type="button"
+                    className="rn-cab-link"
+                    onClick={() => setPasswordModalOpen(true)}
+                >
                     Змінити пароль <Icon name="pencil" size="1em" />
                 </button>
-                <button type="button" className="rn-cab-btn rn-cab-btn--danger" onClick={onLogout}>Вихід</button>
+                <button type="button" className="rn-cab-btn rn-cab-btn--danger" onClick={onLogout}>
+                    Вихід
+                </button>
             </div>
 
             {cardModalOpen && (
@@ -220,6 +228,16 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged
                     isOwner={isOwner}
                     onClose={() => setCardModalOpen(false)}
                     onChanged={handleCardChanged}
+                />
+            )}
+
+            {passwordModalOpen && (
+                <ChangePasswordModal
+                    email={profile.email}
+                    onClose={() => setPasswordModalOpen(false)}
+                    onSuccess={() => {
+                        alert('Пароль успішно змінено.');
+                    }}
                 />
             )}
         </aside>

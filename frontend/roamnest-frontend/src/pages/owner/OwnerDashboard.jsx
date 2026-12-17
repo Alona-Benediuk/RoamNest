@@ -42,21 +42,35 @@ const OwnerDashboard = () => {
                 title="Мої об’єкти"
                 items={properties}
                 visible={3}
-                renderItem={(p) => (
-                    <article className="rn-cab-item" key={p.id}>
-                        <img className="rn-cab-item__img" src={mainImage(p)} alt="" />
-                        <div className="rn-cab-item__body">
-                            <Link to={`/properties/${p.id}`} className="rn-cab-item__title">{p.title}</Link>
-                            <p className="rn-cab-item__meta">{[p.city, p.country].filter(Boolean).join(', ')}</p>
-                            <p className="rn-cab-item__meta">{p.address}</p>
-                            <div className="rn-cab-item__bottom">
-                                <Link to={`/owner/properties/${p.id}`} className="rn-cab-item__action rn-cab-item__action--edit">
-                                    Редагувати
+                renderItem={(p) => {
+                    const img = mainImage(p);
+                    return (
+                        <article className="rn-cab-item" key={p.id}>
+                            {img ? (
+                                <img className="rn-cab-item__img" src={img} alt="" />
+                            ) : (
+                                <div className="rn-cab-item__img" aria-hidden="true" />
+                            )}
+                            <div className="rn-cab-item__body">
+                                <Link to={`/owner/properties/${p.id}`} className="rn-cab-item__title">
+                                    {p.title}
                                 </Link>
+                                <p className="rn-cab-item__meta">
+                                    {[p.city, p.country].filter(Boolean).join(', ')}
+                                </p>
+                                <p className="rn-cab-item__meta">{p.address}</p>
+                                <div className="rn-cab-item__bottom">
+                                    <Link
+                                        to={`/owner/properties/${p.id}`}
+                                        className="rn-cab-item__action rn-cab-item__action--edit"
+                                    >
+                                        Редагувати
+                                    </Link>
+                                </div>
                             </div>
-                        </div>
-                    </article>
-                )}
+                        </article>
+                    );
+                }}
                 empty="У вас поки немає об’єктів. Натисніть «Створити гніздечко», щоб додати."
             />
 

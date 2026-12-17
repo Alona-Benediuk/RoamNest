@@ -27,6 +27,12 @@ export const getPropertyById = async (id) => {
     return response.data;
 };
 
+// Добавьте эту функцию, если её ещё нет:
+export const getOwnerProperties = async () => {
+    const response = await axiosClient.get('/api/owner/properties/');
+    return Array.isArray(response.data) ? response.data : response.data.results || [];
+};
+
 export const getAmenities = async () => {
     const response = await axiosClient.get('/api/amenities/');
     return response.data;
