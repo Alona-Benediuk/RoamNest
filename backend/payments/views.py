@@ -71,10 +71,16 @@ class OwnerFinanceSummaryAPIView(APIView):
 
         payouts = Payout.objects.filter(
             payment__booking__rental_unit__property__owner=request.user,
+            payment__currency=Payment.Currency.UAH,
             status__in=[
                 Payout.Status.EXPECTED,
                 Payout.Status.PAID,
             ],
+        )
+        historical_usd = Payout.objects.filter(
+            payment__booking__rental_unit__property__owner=request.user,
+            payment__currency=Payment.Currency.USD,
+            status__in=[Payout.Status.EXPECTED, Payout.Status.PAID],
         )
 
         totals = payouts.aggregate(
@@ -112,6 +118,11 @@ class OwnerFinanceSummaryAPIView(APIView):
             ),
         ).order_by("-gross_revenue")
 
+        usd_totals = historical_usd.aggregate(
+            total_revenue=Sum("gross_amount"),
+            total_net=Sum("net_amount"),
+        )
+
         return Response({
             "total_revenue": totals["total_revenue"] or Decimal("0.00"),
             "total_commission": totals["total_commission"] or Decimal("0.00"),
@@ -119,6 +130,13 @@ class OwnerFinanceSummaryAPIView(APIView):
             "total_net": totals["total_net"] or Decimal("0.00"),
             "expected_payouts": expected_amount,
             "paid_out": paid_amount,
+            "currency": Payment.Currency.UAH,
+            "historical_usd": {
+                "total_revenue": usd_totals["total_revenue"] or Decimal("0.00"),
+                "total_net": usd_totals["total_net"] or Decimal("0.00"),
+                "currency": Payment.Currency.USD,
+                "payouts_count": historical_usd.count(),
+            },
             "properties": list(properties),
         })
 
