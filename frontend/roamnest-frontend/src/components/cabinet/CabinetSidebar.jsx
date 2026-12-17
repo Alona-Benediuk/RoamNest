@@ -1,15 +1,37 @@
-import { useState } from 'react';
-import logoMark from '../../assets/logo-watermark.png';
+import { useEffect, useState } from 'react';
 import Icon from '../common/Icon';
 import { updateProfile } from '../../api/profile';
+import axiosClient from '../../api/axiosClient';
+import CardModal from './CardModal';
 
 const GENDER = { FEMALE: 'Жіноча', MALE: 'Чоловіча', OTHER: 'Інше' };
 const EMPTY = 'Не вказано';
+const OWNER_CARDS_KEY = 'roamnest_owner_cards';
 
 const formatDate = (value) => {
     if (!value) return EMPTY;
     const [y, m, d] = value.split('-');
     return `${d}.${m}.${y}`;
+};
+
+const getLast4 = (c) => {
+    if (!c) return '';
+    if (c.last4) return String(c.last4);
+    const raw = String(c.card_number || c.number || '').replace(/\D/g, '');
+    if (raw.length >= 4) return raw.slice(-4);
+    const parts = String(c.card_number || '').trim().split(/\s+/);
+    return (parts[parts.length - 1] || '').slice(-4);
+};
+
+const readOwnerCards = () => {
+    try {
+        const raw = localStorage.getItem(OWNER_CARDS_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
 };
 
 const Info = ({ label, value }) => (
@@ -26,12 +48,51 @@ const Field = ({ label, children }) => (
     </label>
 );
 
-// Ліва колонка кабінету: фото, дані профілю, кнопки
-const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, children }) => {
+const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged, children }) => {
+    const role = String(profile?.role || '').toUpperCase();
+    const isOwner = role === 'OWNER' || role === 'ADMIN';
+    const isGuest = role === 'USER';
+
     const [editing, setEditing] = useState(false);
     const [form, setForm] = useState({});
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
+
+    const [cards, setCards] = useState([]);
+    const [cardModalOpen, setCardModalOpen] = useState(false);
+
+    const loadCards = async () => {
+        if (isOwner) {
+            setCards(readOwnerCards());
+            return;
+        }
+        if (!isGuest) return;
+        try {
+            const { data } = await axiosClient.get('/api/payment-methods/');
+            setCards(Array.isArray(data) ? data : data.results || []);
+        } catch (err) {
+            if (err?.response?.status !== 403) {
+                console.error('payment-methods load:', err);
+            }
+        }
+    };
+
+    useEffect(() => {
+        loadCards();
+    }, [role]);
+
+    const defaultCard =
+        cards.find((c) => c.is_default || c.is_primary) ||
+        cards[0] ||
+        card ||
+        null;
+
+    const defaultLast4 = getLast4(defaultCard);
+    const defaultBrand =
+        defaultCard?.brand ||
+        defaultCard?.card_type ||
+        defaultCard?.payment_system ||
+        '';
 
     const startEdit = () => {
         setForm({
@@ -64,10 +125,13 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, children }) =
         }
     };
 
+    const handleCardChanged = () => {
+        loadCards();
+        onCardChanged?.();
+    };
+
     return (
         <aside className="rn-cab-side">
-            {/* логотип-водяний знак (видно лише на телефоні) */}
-            <img className="rn-cab-side__mark" src={logoMark} alt="" aria-hidden="true" />
             <div className="rn-cab-side__avatar">
                 {profile.avatar
                     ? <img src={profile.avatar} alt="" />
@@ -128,8 +192,19 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, children }) =
             )}
 
             <h3 className="rn-cab-side__title">Дані картки</h3>
-            {card && <Info label="Номер" value={`**** **** ${card.last4}`} />}
-            <button type="button" className="rn-cab-pill-sm" title="Додавання картки з'явиться пізніше">+Додати картку</button>
+            {defaultCard && (
+                <Info
+                    label="Номер"
+                    value={`${defaultBrand ? defaultBrand + ' ' : ''}**** **** ${defaultLast4 || '••••'}`}
+                />
+            )}
+            <button
+                type="button"
+                className="rn-cab-pill-sm"
+                onClick={() => setCardModalOpen(true)}
+            >
+                +Додати картку
+            </button>
 
             <div className="rn-cab-side__buttons">{children}</div>
 
@@ -139,6 +214,14 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, children }) =
                 </button>
                 <button type="button" className="rn-cab-btn rn-cab-btn--danger" onClick={onLogout}>Вихід</button>
             </div>
+
+            {cardModalOpen && (
+                <CardModal
+                    isOwner={isOwner}
+                    onClose={() => setCardModalOpen(false)}
+                    onChanged={handleCardChanged}
+                />
+            )}
         </aside>
     );
 };

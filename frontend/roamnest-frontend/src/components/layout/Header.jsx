@@ -1,5 +1,5 @@
 import { Link, useNavigate, useLocation, matchPath } from 'react-router-dom';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import { getPropertyById } from '../../api/properties';
 import Icon from '../common/Icon';
@@ -11,6 +11,8 @@ const Logo = () => (
         <span className="logo-text">RoamNest</span>
     </div>
 );
+
+const STORAGE_KEY = 'roamnest_hero_search';
 
 const getTodayISO = () => {
     const d = new Date();
@@ -26,7 +28,7 @@ const formatDate = (iso) => {
 
 const formatGuests = (n) => {
     const num = Number(n);
-    if (!num) return 'Будь-яка';
+    if (!num || n === 'any') return 'Будь-яка';
     const mod10 = num % 10;
     const mod100 = num % 100;
     if (mod10 === 1 && mod100 !== 11) return `${num} особа`;
@@ -34,25 +36,49 @@ const formatGuests = (n) => {
     return `${num} осіб`;
 };
 
+// 'any' в URL <-> '' в стейте ("Будь-яка")
+const encodeGuests = (g) =>
+    g === '' || g === null || g === undefined || g === 'any' ? 'any' : String(g);
+
+const decodeGuests = (g) => {
+    if (g === null || g === undefined) return '2';
+    if (g === '' || g === 'any') return '';
+    return String(g);
+};
+
+const readStoredSearch = () => {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+            const p = JSON.parse(raw);
+            return {
+                q: p.q || '',
+                check_in: p.check_in || '',
+                check_out: p.check_out || '',
+                guests: p.guests !== undefined ? String(p.guests) : '2',
+                property_type: p.property_type || '',
+            };
+        }
+    } catch {}
+    return {
+        q: '',
+        check_in: '',
+        check_out: '',
+        guests: '2',
+        property_type: '',
+    };
+};
+
 const Header = () => {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
 
+    const [propertyName, setPropertyName] = useState('');
     const today = getTodayISO();
 
-    const checkInRef = useRef(null);
-    const checkOutRef = useRef(null);
-    const guestsRef = useRef(null);
-
-    // По умолчанию НИЧЕГО не выбрано — показываем и отели, и жилье
-    const [heroSearch, setHeroSearch] = useState({
-        q: '',
-        check_in: '',
-        check_out: '',
-        guests: '2',
-        property_type: '', // '' | 'HOTEL' | 'HOUSING' | 'LONG_TERM'
-    });
+    // По умолчанию берём сохранённое состояние (или 2 особи)
+    const [heroSearch, setHeroSearch] = useState(readStoredSearch);
 
     const isHomePage = location.pathname === '/';
     const cabinetLink = user?.role === 'OWNER' ? '/owner/dashboard' : '/profile';
@@ -62,19 +88,54 @@ const Header = () => {
         matchPath('/owner/properties/:id', location.pathname);
     const propertyId = propertyMatch?.params?.id;
 
-    // назва житла для «хлібних крихт»
-    const [fetched, setFetched] = useState({ id: null, title: '' });
     useEffect(() => {
-        if (!propertyId || propertyId === 'new') return undefined;
-        let alive = true;
-        getPropertyById(propertyId)
-            .then((data) => alive && setFetched({ id: propertyId, title: data.title }))
-            .catch(() => alive && setFetched({ id: propertyId, title: 'Карточка житла' }));
-        return () => { alive = false; };
+        if (propertyId && propertyId !== 'new') {
+            getPropertyById(propertyId)
+                .then((data) => setPropertyName(data.title))
+                .catch(() => setPropertyName('Карточка житла'));
+        } else if (propertyId === 'new') {
+            setPropertyName('Створення гніздечка');
+        } else {
+            setPropertyName('');
+        }
     }, [propertyId]);
-    const propertyName = propertyId === 'new'
-        ? 'Створення гніздечка'
-        : fetched.id === propertyId ? fetched.title : '';
+
+    // Сохраняем в localStorage при любом изменении
+    useEffect(() => {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(heroSearch));
+        } catch {}
+    }, [heroSearch]);
+
+    // Если пользователь изменил поиск на /search, при возврате/переходе подтягиваем в hero
+    useEffect(() => {
+        if (!location.search) return;
+
+        const sp = new URLSearchParams(location.search);
+        const keys = ['q', 'city', 'check_in', 'check_out', 'guests', 'property_type'];
+        if (!keys.some((k) => sp.has(k))) return;
+
+        const next = {
+            q: sp.get('q') || sp.get('city') || '',
+            check_in: sp.get('check_in') || '',
+            check_out: sp.get('check_out') || '',
+            guests: decodeGuests(sp.get('guests')),
+            property_type: sp.get('property_type') || '',
+        };
+
+        setHeroSearch((prev) => {
+            if (
+                prev.q === next.q &&
+                prev.check_in === next.check_in &&
+                prev.check_out === next.check_out &&
+                prev.guests === next.guests &&
+                prev.property_type === next.property_type
+            ) {
+                return prev;
+            }
+            return next;
+        });
+    }, [location.search]);
 
     const handleLogout = () => {
         logout();
@@ -82,12 +143,11 @@ const Header = () => {
     };
 
     const setHeroField = (key, value) => {
-        setHeroSearch(prev => ({ ...prev, [key]: value }));
+        setHeroSearch((prev) => ({ ...prev, [key]: value }));
     };
 
-    // Повторный клик снимает выбор
     const togglePropertyType = (value) => {
-        setHeroSearch(prev => ({
+        setHeroSearch((prev) => ({
             ...prev,
             property_type: prev.property_type === value ? '' : value,
         }));
@@ -109,11 +169,14 @@ const Header = () => {
             params.set('check_out', heroSearch.check_out);
         }
 
-        if (heroSearch.guests) params.set('guests', heroSearch.guests);
-        if (heroSearch.property_type) params.set('property_type', heroSearch.property_type);
+        // Всегда передаём гостей (число или 'any')
+        params.set('guests', encodeGuests(heroSearch.guests));
 
-        const qs = params.toString();
-        return `/search${qs ? `?${qs}` : ''}`;
+        if (heroSearch.property_type) {
+            params.set('property_type', heroSearch.property_type);
+        }
+
+        return `/search?${params.toString()}`;
     };
 
     const renderBreadcrumbs = () => {
@@ -184,19 +247,18 @@ const Header = () => {
         borderRadius: '12px',
     };
 
-    const overlayControlStyle = {
+    const overlayStyle = {
         position: 'absolute',
         inset: 0,
         width: '100%',
         height: '100%',
         opacity: 0,
         cursor: 'pointer',
-        zIndex: 2,
+        zIndex: 5,
     };
 
     return (
         <header className="header-wrapper">
-            {/* CSS-трюк: делаем иконку календаря на весь инпут, чтобы календарь открывался кликом в любом месте */}
             <style>{`
                 .rn-date-overlay::-webkit-calendar-picker-indicator {
                     position: absolute;
@@ -296,86 +358,71 @@ const Header = () => {
                                             onClick={() => togglePropertyType('LONG_TERM')}
                                         >
                                             <span className="cat-icon is-dark"><Icon name="clock" /></span>
-                                            <span className="cat-text"><span className="cat-long">Тривала оренда</span><span className="cat-short">1 міс.+</span></span>
+                                            <span className="cat-text">Тривала оренда</span>
                                         </div>
                                     </div>
                                 </div>
 
                                 <div className="search-row-bottom">
                                     {/* В'їзд */}
-                                    <div
-                                        className="search-field"
-                                        style={{ position: 'relative', cursor: 'pointer' }}
-                                    >
+                                    <div className="search-field" style={{ position: 'relative', cursor: 'pointer' }}>
                                         <span className="field-icon"><Icon name="checkIn" /></span>
                                         <div className="field-info">
                                             <span className="field-label">В'їзд</span>
                                             <span className="field-value">{formatDate(heroSearch.check_in)}</span>
                                         </div>
                                         <input
-                                            ref={checkInRef}
                                             type="date"
                                             className="rn-date-overlay"
                                             min={today}
                                             value={heroSearch.check_in}
-                                            onClick={(e) => {
-                                                try { e.currentTarget.showPicker?.(); } catch { /* браузер без showPicker */ }
-                                            }}
                                             onChange={(e) => {
                                                 const v = e.target.value;
-                                                setHeroSearch(prev => ({
+                                                setHeroSearch((prev) => ({
                                                     ...prev,
                                                     check_in: v,
                                                     check_out: prev.check_out && v >= prev.check_out ? '' : prev.check_out,
                                                 }));
                                             }}
-                                            style={overlayControlStyle}
+                                            style={overlayStyle}
                                         />
                                     </div>
 
                                     {/* Виїзд */}
-                                    <div
-                                        className="search-field"
-                                        style={{ position: 'relative', cursor: 'pointer' }}
-                                    >
+                                    <div className="search-field" style={{ position: 'relative', cursor: 'pointer' }}>
                                         <span className="field-icon"><Icon name="checkOut" /></span>
                                         <div className="field-info">
                                             <span className="field-label">Виїзд</span>
                                             <span className="field-value">{formatDate(heroSearch.check_out)}</span>
                                         </div>
                                         <input
-                                            ref={checkOutRef}
                                             type="date"
                                             className="rn-date-overlay"
                                             min={heroSearch.check_in || today}
                                             value={heroSearch.check_out}
-                                            onClick={(e) => {
-                                                try { e.currentTarget.showPicker?.(); } catch { /* браузер без showPicker */ }
-                                            }}
                                             onChange={(e) => setHeroField('check_out', e.target.value)}
-                                            style={overlayControlStyle}
+                                            style={overlayStyle}
                                         />
                                     </div>
 
-                                    {/* Кількість */}
-                                    <div
-                                        className="search-field"
-                                        style={{ position: 'relative', cursor: 'pointer' }}
-                                    >
+                                    {/* Кількість гостей */}
+                                    <div className="search-field" style={{ position: 'relative', cursor: 'pointer' }}>
                                         <span className="field-icon"><Icon name="people" /></span>
                                         <div className="field-info">
                                             <span className="field-label">Кількість</span>
                                             <span className="field-value">{formatGuests(heroSearch.guests)}</span>
                                         </div>
                                         <select
-                                            ref={guestsRef}
                                             value={heroSearch.guests}
                                             onChange={(e) => setHeroField('guests', e.target.value)}
-                                            style={overlayControlStyle}
+                                            aria-label="Кількість осіб"
+                                            style={overlayStyle}
                                         >
                                             <option value="">Будь-яка</option>
                                             {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => (
-                                                <option key={n} value={String(n)}>{formatGuests(n)}</option>
+                                                <option key={n} value={String(n)}>
+                                                    {formatGuests(n)}
+                                                </option>
                                             ))}
                                         </select>
                                     </div>
