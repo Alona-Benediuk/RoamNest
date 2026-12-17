@@ -1,104 +1,141 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
-import { getOwnerBookings, updateBookingStatus } from '../../api/owner';
+import { getOwnerBookings, updateOwnerBooking } from '../../api/bookings';
+
+const STATUS_LABELS = {
+    PENDING: 'Очікує підтвердження',
+    CONFIRMED: 'Підтверджено',
+    CANCELLED: 'Скасовано',
+    REJECTED: 'Відхилено',
+    COMPLETED: 'Завершено',
+    NO_SHOW: 'Не з’явився',
+};
 
 const OwnerBookings = () => {
-    const { user } = useAuth();
     const [bookings, setBookings] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+    const [busyId, setBusyId] = useState(null);
 
-    useEffect(() => {
-        if (user) {
-            getOwnerBookings(user.id)
-                .then(setBookings)
-                .catch(console.error)
-                .finally(() => setLoading(false));
-        }
-    }, [user]);
-
-    const handleStatusChange = async (id, status) => {
+    const load = async () => {
+        setLoading(true);
+        setError('');
         try {
-            await updateBookingStatus(id, status);
-            setBookings((prev) => 
-                prev.map((b) => (b.id === id ? { ...b, status } : b))
-            );
-        } catch (e) {
-            alert('Помилка оновлення статусу');
+            const data = await getOwnerBookings();
+            setBookings(data);
+        } catch (err) {
+            console.error(err);
+            setError('Не вдалося завантажити бронювання.');
+        } finally {
+            setLoading(false);
         }
     };
 
-    const getStatusUkr = (status) => {
-        switch(status) {
-            case 'PENDING': return 'Очікує';
-            case 'CONFIRMED': return 'Підтверджено';
-            case 'CANCELLED': return 'Скасовано';
-            case 'COMPLETED': return 'Завершено';
-            default: return status;
+    useEffect(() => {
+        load();
+    }, []);
+
+    const replaceBooking = (updated) => {
+        if (!updated?.id) return;
+        setBookings(prev =>
+            prev.map(b => (String(b.id) === String(updated.id) ? { ...b, ...updated } : b))
+        );
+    };
+
+    const handleAction = async (booking, nextStatus) => {
+        setBusyId(booking.id);
+        setError('');
+        try {
+            const updated = await updateOwnerBooking(booking.id, { status: nextStatus });
+            replaceBooking(updated);
+        } catch (err) {
+            const code = err?.response?.status;
+            const data = err?.response?.data;
+
+            if (code === 409 && data?.booking) {
+                // Бэкенд вернул актуальную бронь (например, CANCELLED при FAILED оплате)
+                replaceBooking(data.booking);
+                setError(
+                    `${data.detail || 'Конфлікт статусу.'}${
+                        data.payment_status ? ` (payment: ${data.payment_status})` : ''
+                    }`
+                );
+            } else {
+                console.error('Owner PATCH error:', data || err);
+                setError(data?.detail || 'Не вдалося оновити бронювання.');
+                await load(); // На всякий случай перечитываем список
+            }
+        } finally {
+            setBusyId(null);
         }
     };
 
     if (loading) return <div className="loader">Завантаження...</div>;
 
     return (
-        <div>
-            <div className="dashboard-header">
-                <h2>Вхідні бронювання</h2>
-                <Link to="/owner/dashboard" className="btn-secondary">
-                    Назад до панелі
-                </Link>
-            </div>
-            
+        <div className="owner-bookings">
+            <h2>Бронювання</h2>
+            {error && <div style={{ color: 'crimson' }}>{error}</div>}
+
             {bookings.length === 0 ? (
-                <p>Наразі немає нових бронювань.</p>
+                <p>Бронювань поки немає.</p>
             ) : (
-                <table className="table">
-                    <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>Кімната</th>
-                            <th>Гість (ID)</th>
-                            <th>Дати</th>
-                            <th>Сума</th>
-                            <th>Статус</th>
-                            <th>Дії</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {bookings.map((b) => (
-                            <tr key={b.id}>
-                                <td>{b.id}</td>
-                                <td>{b.room_title || b.room}</td>
-                                <td>{b.user || '—'}</td>
-                                <td>{b.check_in} — {b.check_out}</td>
-                                <td>{b.total_price} грн</td>
-                                <td>
-                                    <span className={`status-${b.status.toLowerCase()}`}>
-                                        {getStatusUkr(b.status)}
-                                    </span>
-                                </td>
-                                <td>
-                                    {b.status === 'PENDING' && (
-                                        <div className="flex-row-gap-sm">
-                                            <button 
-                                                onClick={() => handleStatusChange(b.id, 'CONFIRMED')} 
-                                                className="btn-success"
-                                            >
-                                                Підтвердити
-                                            </button>
-                                            <button 
-                                                onClick={() => handleStatusChange(b.id, 'CANCELLED')} 
-                                                className="btn-danger"
-                                            >
-                                                Відхилити
-                                            </button>
-                                        </div>
-                                    )}
-                                </td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
+                <div className="bookings-list">
+                    {bookings.map(b => (
+                        <div key={b.id} className="booking-card">
+                            <div><strong>#{b.id}</strong> — {b.property_title}</div>
+                            {b.rental_unit_title && <div>Тип: {b.rental_unit_title}</div>}
+                            <div>Дати: {b.check_in} — {b.check_out}</div>
+                            <div>Гостей: {b.guests}</div>
+                            <div>Статус: <strong>{STATUS_LABELS[b.status] || b.status}</strong></div>
+                            {b.total_price != null && <div>Сума: ${b.total_price}</div>}
+
+                            {b.status === 'PENDING' && (
+                                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                                    <button
+                                        type="button"
+                                        disabled={busyId === b.id}
+                                        onClick={() => handleAction(b, 'CONFIRMED')}
+                                    >
+                                        Підтвердити
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busyId === b.id}
+                                        onClick={() => handleAction(b, 'REJECTED')}
+                                    >
+                                        Відхилити
+                                    </button>
+                                </div>
+                            )}
+
+                            {b.status === 'CONFIRMED' && (
+                                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                                    <button
+                                        type="button"
+                                        disabled={busyId === b.id}
+                                        onClick={() => handleAction(b, 'CANCELLED')}
+                                    >
+                                        Скасувати
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busyId === b.id}
+                                        onClick={() => handleAction(b, 'COMPLETED')}
+                                    >
+                                        Завершити
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busyId === b.id}
+                                        onClick={() => handleAction(b, 'NO_SHOW')}
+                                    >
+                                        No-show
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                </div>
             )}
         </div>
     );
