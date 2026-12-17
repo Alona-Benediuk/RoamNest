@@ -1,0 +1,11 @@
+# Не копіювати в Docker-образ: секрети, кеш Python, віртуальні середовища
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.venv
+venv
+.pytest_cache
+.git
+*.log
