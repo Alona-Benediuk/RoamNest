@@ -2,7 +2,7 @@ import { useState } from 'react';
 import axios from 'axios';
 
 const PASSWORD_OVERRIDES_KEY = 'roamnest_password_overrides';
-const baseURL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const baseURL = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000';
 
 const readOverrides = () => {
     try {
