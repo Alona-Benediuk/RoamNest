@@ -1,0 +1,8 @@
+# Не копіювати в Docker-образ: залежності, збірки, секрети, службові файли
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.git
+*.log
