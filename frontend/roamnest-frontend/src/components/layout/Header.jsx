@@ -59,7 +59,7 @@ const readStoredSearch = () => {
                 property_type: p.property_type || '',
             };
         }
-    } catch {}
+    } catch { /* Storage may be unavailable. */ }
     return {
         q: '',
         check_in: '',
@@ -69,16 +69,34 @@ const readStoredSearch = () => {
     };
 };
 
+const readHeroSearch = (query, fallback) => {
+    const sp = new URLSearchParams(query);
+    if (!['q', 'city', 'check_in', 'check_out', 'guests', 'property_type'].some((key) => sp.has(key))) {
+        return fallback;
+    }
+    return {
+        q: sp.get('q') || sp.get('city') || '',
+        check_in: sp.get('check_in') || '',
+        check_out: sp.get('check_out') || '',
+        guests: decodeGuests(sp.get('guests')),
+        property_type: sp.get('property_type') || '',
+    };
+};
+
 const Header = () => {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
 
-    const [propertyName, setPropertyName] = useState('');
     const today = getTodayISO();
 
     // По умолчанию берём сохранённое состояние (или 2 особи)
-    const [heroSearch, setHeroSearch] = useState(readStoredSearch);
+    const [previousQuery, setPreviousQuery] = useState(location.search);
+    const [heroSearch, setHeroSearch] = useState(() => readHeroSearch(location.search, readStoredSearch()));
+    if (previousQuery !== location.search) {
+        setPreviousQuery(location.search);
+        setHeroSearch(readHeroSearch(location.search, heroSearch));
+    }
 
     const isHomePage = location.pathname === '/';
     const cabinetLink = user?.role === 'OWNER' ? '/owner/dashboard' : '/profile';
@@ -88,54 +106,25 @@ const Header = () => {
         matchPath('/owner/properties/:id', location.pathname);
     const propertyId = propertyMatch?.params?.id;
 
+    const [fetched, setFetched] = useState({ id: null, title: '' });
     useEffect(() => {
-        if (propertyId && propertyId !== 'new') {
-            getPropertyById(propertyId)
-                .then((data) => setPropertyName(data.title))
-                .catch(() => setPropertyName('Карточка житла'));
-        } else if (propertyId === 'new') {
-            setPropertyName('Створення гніздечка');
-        } else {
-            setPropertyName('');
-        }
+        if (!propertyId || propertyId === 'new') return undefined;
+        let alive = true;
+        getPropertyById(propertyId)
+            .then((data) => alive && setFetched({ id: propertyId, title: data.title }))
+            .catch(() => alive && setFetched({ id: propertyId, title: 'Карточка житла' }));
+        return () => { alive = false; };
     }, [propertyId]);
+    const propertyName = propertyId === 'new'
+        ? 'Створення гніздечка'
+        : fetched.id === propertyId ? fetched.title : '';
 
     // Сохраняем в localStorage при любом изменении
     useEffect(() => {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(heroSearch));
-        } catch {}
+        } catch { /* Storage may be unavailable. */ }
     }, [heroSearch]);
-
-    // Если пользователь изменил поиск на /search, при возврате/переходе подтягиваем в hero
-    useEffect(() => {
-        if (!location.search) return;
-
-        const sp = new URLSearchParams(location.search);
-        const keys = ['q', 'city', 'check_in', 'check_out', 'guests', 'property_type'];
-        if (!keys.some((k) => sp.has(k))) return;
-
-        const next = {
-            q: sp.get('q') || sp.get('city') || '',
-            check_in: sp.get('check_in') || '',
-            check_out: sp.get('check_out') || '',
-            guests: decodeGuests(sp.get('guests')),
-            property_type: sp.get('property_type') || '',
-        };
-
-        setHeroSearch((prev) => {
-            if (
-                prev.q === next.q &&
-                prev.check_in === next.check_in &&
-                prev.check_out === next.check_out &&
-                prev.guests === next.guests &&
-                prev.property_type === next.property_type
-            ) {
-                return prev;
-            }
-            return next;
-        });
-    }, [location.search]);
 
     const handleLogout = () => {
         logout();
@@ -358,7 +347,7 @@ const Header = () => {
                                             onClick={() => togglePropertyType('LONG_TERM')}
                                         >
                                             <span className="cat-icon is-dark"><Icon name="clock" /></span>
-                                            <span className="cat-text">Тривала оренда</span>
+                                            <span className="cat-text"><span className="cat-long">Тривала оренда</span><span className="cat-short">1 міс.+</span></span>
                                         </div>
                                     </div>
                                 </div>
@@ -374,6 +363,9 @@ const Header = () => {
                                         <input
                                             type="date"
                                             className="rn-date-overlay"
+                                            onClick={(e) => {
+                                                try { e.currentTarget.showPicker?.(); } catch { e.currentTarget.focus(); }
+                                            }}
                                             min={today}
                                             value={heroSearch.check_in}
                                             onChange={(e) => {
@@ -398,6 +390,9 @@ const Header = () => {
                                         <input
                                             type="date"
                                             className="rn-date-overlay"
+                                            onClick={(e) => {
+                                                try { e.currentTarget.showPicker?.(); } catch { e.currentTarget.focus(); }
+                                            }}
                                             min={heroSearch.check_in || today}
                                             value={heroSearch.check_out}
                                             onChange={(e) => setHeroField('check_out', e.target.value)}

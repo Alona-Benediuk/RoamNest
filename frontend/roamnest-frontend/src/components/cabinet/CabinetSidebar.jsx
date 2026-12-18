@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import logoMark from '../../assets/logo-watermark.png';
+import { useState } from 'react';
 import Icon from '../common/Icon';
 import { updateProfile } from '../../api/profile';
 import axiosClient from '../../api/axiosClient';
@@ -59,7 +60,7 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
 
-    const [cards, setCards] = useState([]);
+    const [cards, setCards] = useState(null);
     const [cardModalOpen, setCardModalOpen] = useState(false);
     const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
@@ -79,15 +80,9 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged
         }
     };
 
-    useEffect(() => {
-        loadCards();
-    }, [role]);
-
-    const defaultCard =
-        cards.find((c) => c.is_default || c.is_primary) ||
-        cards[0] ||
-        card ||
-        null;
+    const defaultCard = cards === null
+        ? card
+        : cards.find((c) => c.is_default || c.is_primary) || cards[0];
 
     const defaultLast4 = getLast4(defaultCard);
     const defaultBrand =
@@ -134,6 +129,7 @@ const CabinetSidebar = ({ profile, card, onProfileSaved, onLogout, onCardChanged
 
     return (
         <aside className="rn-cab-side">
+            <img className="rn-cab-side__mark" src={logoMark} alt="" aria-hidden="true" />
             <div className="rn-cab-side__avatar">
                 {profile.avatar
                     ? <img src={profile.avatar} alt="" />

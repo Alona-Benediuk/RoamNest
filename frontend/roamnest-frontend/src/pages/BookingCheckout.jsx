@@ -1,360 +1,378 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { getPropertyById } from '../api/properties';
+import { useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
 import { createBooking } from '../api/bookings';
+import { getProfile } from '../api/profile';
+import { getPropertyReviews } from '../api/reviews';
 import { getCards } from '../api/payment';
-import axiosClient from '../api/axiosClient';
+import { getPropertyById } from '../api/properties';
+import CardModal from '../components/cabinet/CardModal';
+import { asList, mainImage } from '../components/cabinet/useCabinetData';
+import Icon from '../components/common/Icon';
+import LogoMark from '../components/common/LogoMark';
+import placeholder from '../assets/property-placeholder.jpg';
+import './BookingCheckout.css';
 
-const STATUS_LABELS = {
-    PENDING: 'Очікує підтвердження власником',
-    CONFIRMED: 'Підтверджено власником',
-    CANCELLED: 'Скасовано',
-    REJECTED: 'Відхилено',
+/* ---------- допоміжне ---------- */
+const DAY = 24 * 60 * 60 * 1000;
+const parseDate = (s) => new Date(`${s}T00:00:00`);
+const fmtLong = (d) => d.toLocaleDateString('uk-UA', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const fmtShort = (d) => d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' });
+const money = (n) => `$${Math.round(Number(n) || 0).toLocaleString('uk-UA')}`;
+const hhmm = (t, fallback) => (t ? String(t).slice(0, 5) : fallback);
+const plural = (n, one, few, many) => {
+    const m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+};
+const onlyDigits = (s) => s.replace(/\D/g, '');
+
+// бежеве поле з підписом усередині (як у макеті)
+const Field = ({ label, className = '', ...props }) => (
+    <label className={`rn-co-field ${className}`}>
+        <span>{label}</span>
+        <input {...props} />
+    </label>
+);
+
+// правила проживання з policy житла
+const policyRules = (policy, maxGuests) => {
+    if (!policy) return [];
+    const yesNo = (v) => (v ? 'дозволено' : 'заборонено');
+    const rules = [
+        ['Мінімальний вік для оренди', `${policy.minimum_age ?? 18} років`],
+        ...(maxGuests ? [['Максимальна кількість гостей', `${maxGuests} ${plural(maxGuests, 'особа', 'особи', 'осіб')}`]] : []),
+        ['Проживання з тваринами', yesNo(policy.pets_allowed)],
+        ['Проживання з дітьми', policy.children_allowed
+            ? `дозволено для дітей віком від ${policy.children_min_age ?? 0} до ${policy.children_max_age ?? 17} років`
+            : 'заборонено'],
+        ['Куріння', policy.smoking_allowed ? 'дозволено' : 'заборонено всередині приміщення'],
+    ];
+    // інструкції щодо виїзду приходять списком {title, description}
+    const steps = (policy.checkout_instructions || []).map((x) => x.title).filter(Boolean);
+    if (steps.length) rules.push(['Інструкції щодо виїзду', steps.join('; ')]);
+    return rules;
 };
 
-const formatDate = (iso) => {
-    if (!iso) return '—';
-    const [y, m, d] = iso.split('-');
-    return `${d}.${m}.${y}`;
+// зрозуміла помилка від сервера
+const humanError = (d, status) => {
+    if (status === 403) return 'Бронювати можуть лише гості. Увійдіть в акаунт «Гість».';
+    if (!d) return 'Не вдалося створити бронювання. Перевірте, чи запущений бекенд.';
+    const text = typeof d === 'string' ? d : Object.values(d).flat().join(' ');
+    if (/available|overlap|недоступ/i.test(text)) return 'На ці дати житло вже зайняте. Оберіть інші дати.';
+    if (/past|минул/i.test(text)) return 'Дата заїзду не може бути в минулому.';
+    if (/guests|capacity|місткість/i.test(text)) return 'Забагато гостей для цього номера.';
+    if (/card|cvv|expir/i.test(text)) return 'Перевірте дані картки: номер, термін дії та CVV.';
+    return `Помилка: ${text}`;
 };
+
+/* ================================================================== */
 
 const BookingCheckout = () => {
-    const params = useParams();
-    const navigate = useNavigate();
     const location = useLocation();
+    const navigate = useNavigate();
+    const { user } = useAuth();
     const state = location.state || {};
-
-    // ID жилья: из URL (/checkout/:id, /booking/:id) или из state
-    const propertyId =
-        params.id ||
-        params.propertyId ||
-        state.propertyId ||
-        state.property_id ||
-        state.property?.id ||
-        null;
-
-    const [checkIn, setCheckIn] = useState(state.check_in || '');
-    const [checkOut, setCheckOut] = useState(state.check_out || '');
-    const [guests, setGuests] = useState(state.guests || 2);
-    const [rentalUnitId, setRentalUnitId] = useState(
-        state.rental_unit_id || state.rentalUnitId || state.rental_unit || null
-    );
-
+    const propertyId = state.propertyId ?? state.property_id ?? state.property?.id;
     const [property, setProperty] = useState(null);
-    const [cards, setCards] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
-    const [submitting, setSubmitting] = useState(false);
-    const [bookingResult, setBookingResult] = useState(null);
+    const [roomId, setRoomId] = useState(state.rental_unit_id ?? state.rentalUnitId ?? state.rental_unit ?? state.roomId);
+    const [checkIn, setCheckIn] = useState(state.check_in || state.checkIn || '');
+    const [checkOut, setCheckOut] = useState(state.check_out || state.checkOut || '');
+    const [guests, setGuests] = useState(state.guests ?? 2);
+    const guestCount = Number(guests);
+    const units = property?.rental_units || [];
+    const unit = roomId == null ? units[0] : units.find((u) => String(u.id) === String(roomId));
+    const maxGuests = property?.property_type === 'HOSTEL' ? null : unit?.max_guests;
 
-    const [contact, setContact] = useState({
-        contact_name: '',
-        contact_phone: '',
-        contact_email: '',
-        special_requests: '',
+    const [form, setForm] = useState({
+        firstName: user?.first_name || '', lastName: user?.last_name || '', phone: '',
+        email: user?.email || '', requests: '',
+        billPhone: '', billAddress: '', billCity: '', billZip: '',
     });
+    const [savedCard, setSavedCard] = useState(null);   // збережена картка користувача
+    const [manageCards, setManageCards] = useState(false);
+    const [reviews, setReviews] = useState([]);
+    const [promo, setPromo] = useState('');
+    const [promoMsg, setPromoMsg] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
+    const [done, setDone] = useState(null);             // створене бронювання
 
     useEffect(() => {
-        if (!propertyId) {
-            setLoading(false);
-            setError('Не вказано ID житла. Поверніться до картки житла та натисніть «Забронювати».');
-            return;
-        }
+        if (!propertyId) return;
+        let active = true;
+        getPropertyById(propertyId)
+            .then((data) => { if (active) setProperty(data); })
+            .catch(() => { if (active) setError('Не вдалося завантажити житло.'); })
+            .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+    }, [propertyId]);
 
-        const load = async () => {
-            setLoading(true);
-            setError('');
-            try {
-                const [prop, userCards, profile] = await Promise.all([
-                    getPropertyById(propertyId),
-                    getCards().catch(() => []),
-                    axiosClient.get('/api/profile/').then((r) => r.data).catch(() => null),
-                ]);
+    useEffect(() => {
+        if (manageCards) return;
+        let active = true;
+        getCards().then((cards) => {
+            const primary = cards.find((c) => (c.is_default || c.is_primary) &&
+                (c.is_verified || String(c.status).toUpperCase() === 'VERIFIED'));
+            if (active) setSavedCard(primary || null);
+        }).catch(() => { if (active) setSavedCard(null); });
+        return () => { active = false; };
+    }, [manageCards]);
 
-                setProperty(prop);
-                setCards(userCards);
+    useEffect(() => {
+        if (!property) return;
+        getProfile().then((p) => setForm((f) => ({
+            ...f,
+            email: f.email || p.email || p.user?.email || '',
+            firstName: f.firstName || p.first_name || p.user?.first_name || '',
+            lastName: f.lastName || p.last_name || p.user?.last_name || '',
+            phone: f.phone || p.phone || p.profile?.phone || '',
+            billPhone: f.billPhone || p.phone || p.profile?.phone || '',
+            billAddress: f.billAddress || p.address || p.profile?.address || '',
+        }))).catch(() => {});
+        getPropertyReviews(property.id).then((d) => setReviews(asList(d))).catch(() => {});
+    }, [property]);
 
-                if (!rentalUnitId && prop?.rental_units?.length) {
-                    setRentalUnitId(prop.rental_units[0].id);
-                }
+    if (!propertyId) return <Navigate to="/search" replace />;
+    if (loading) return <div className="loader">Завантаження...</div>;
+    if (!property || !unit) return <p role="alert">{error || 'Номер недоступний.'} <Link to={`/properties/${propertyId}`}>До житла</Link></p>;
 
-                if (profile) {
-                    setContact((prev) => ({
-                        ...prev,
-                        contact_name:
-                            prev.contact_name ||
-                            `${profile.first_name || ''} ${profile.last_name || ''}`.trim(),
-                        contact_phone: prev.contact_phone || profile.phone || '',
-                        contact_email: prev.contact_email || profile.email || '',
-                    }));
-                }
-            } catch (err) {
-                console.error('load checkout:', err?.response?.data || err);
-                setError('Не вдалося завантажити дані для бронювання.');
-            } finally {
-                setLoading(false);
-            }
-        };
+    const nights = checkIn && checkOut ? Math.max(0, Math.round((parseDate(checkOut) - parseDate(checkIn)) / DAY)) : 0;
+    const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+    const price = Number(unit.price_per_night) || 0;
+    const total = price * nights;
+    const inDate = parseDate(checkIn);
+    const outDate = parseDate(checkOut);
+    const now = new Date();
+    const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const avg = reviews.length
+        ? Number((reviews.reduce((s, r) => s + Number(r.overall_rating || 0), 0) / reviews.length).toFixed(1))
+        : null;
+    const rules = policyRules(property.policy, maxGuests);
 
-        load();
-    }, [propertyId, rentalUnitId]);
+    const validate = () => {
+        if (!form.firstName.trim() || !form.lastName.trim()) return 'Вкажіть імʼя та прізвище.';
+        if (onlyDigits(form.phone).length < 9) return 'Вкажіть номер телефону.';
+        if (!/^\S+@\S+\.\S+$/.test(form.email.trim())) return 'Перевірте електронну адресу.';
+        if (!nights || checkIn < today) return 'Оберіть коректні дати заїзду та виїзду.';
+        if (!Number.isInteger(guestCount) || guestCount < 1 || (maxGuests && guestCount > maxGuests)) return 'Перевірте кількість гостей.';
+        if (!savedCard) return 'Оберіть основну верифіковану картку.';
+        return '';
+    };
 
-    // Основная карта: бэкенд использует is_default и status/is_verified
-    const primaryCard = useMemo(
-        () =>
-            cards.find((c) => {
-                const isDefault = Boolean(c.is_default || c.is_primary);
-                const status = String(c.status || '').toUpperCase();
-                const isVerified = status === 'VERIFIED' || Boolean(c.is_verified);
-                return isDefault && isVerified;
-            }),
-        [cards]
-    );
-
-    const nights = useMemo(() => {
-        if (!checkIn || !checkOut) return 0;
-        const diff = (new Date(checkOut) - new Date(checkIn)) / 86400000;
-        return diff > 0 ? Math.round(diff) : 0;
-    }, [checkIn, checkOut]);
-
-    const unit = useMemo(() => {
-        if (!property) return null;
-        const units = property.rental_units || [];
-        if (rentalUnitId) {
-            return units.find((u) => String(u.id) === String(rentalUnitId)) || units[0] || null;
-        }
-        return units[0] || null;
-    }, [property, rentalUnitId]);
-
-    const pricePerNight = Number(unit?.price_per_night ?? 0);
-    const estimatedTotal = nights > 0 ? pricePerNight * nights : 0;
-
-    const handleSubmit = async (e) => {
+    const submit = async (e) => {
         e.preventDefault();
+        const problem = validate();
+        if (problem) { setError(problem); return; }
+        setSaving(true);
         setError('');
-
-        if (!unit?.id) {
-            setError('Не вибрано тип розміщення.');
-            return;
-        }
-        if (!checkIn || !checkOut || nights <= 0) {
-            setError('Оберіть коректні дати заїзду та виїзду.');
-            return;
-        }
-        if (!contact.contact_name.trim() || !contact.contact_phone.trim() || !contact.contact_email.trim()) {
-            setError('Заповніть контактні дані.');
-            return;
-        }
-        if (!primaryCard) {
-            setError('Немає основної верифікованої картки. Додайте її в кабінеті.');
-            return;
-        }
-
-        setSubmitting(true);
         try {
-            const payload = {
-                rental_unit: Number(unit.id),
+            const booking = await createBooking({
+                rental_unit: unit.id,
                 check_in: checkIn,
                 check_out: checkOut,
-                guests: Number(guests) || 1,
-                contact_name: contact.contact_name.trim(),
-                contact_phone: contact.contact_phone.trim(),
-                contact_email: contact.contact_email.trim(),
-                special_requests: contact.special_requests.trim(),
-            };
-
-            const created = await createBooking(payload);
-            setBookingResult(created);
+                guests: guestCount,
+                contact_name: `${form.firstName.trim()} ${form.lastName.trim()}`,
+                contact_phone: form.phone.trim(),
+                contact_email: form.email.trim(),
+                special_requests: form.requests.trim(),
+            });
+            setDone(booking);
+            window.scrollTo(0, 0);
         } catch (err) {
-            console.error('Booking error:', err?.response?.data || err);
-            const data = err?.response?.data;
-            setError(
-                data?.detail ||
-                (typeof data === 'string' ? data : JSON.stringify(data)) ||
-                'Не вдалося створити бронювання.'
-            );
+            setError(humanError(err.response?.data, err.response?.status));
         } finally {
-            setSubmitting(false);
+            setSaving(false);
         }
     };
 
-    if (loading) return <div className="loader">Завантаження...</div>;
-
-    if (bookingResult) {
-        const status = bookingResult.status || 'PENDING';
-        const total = Number(bookingResult.total_price ?? estimatedTotal);
-
+    /* ================= Екран після бронювання ================= */
+    if (done) {
         return (
-            <div className="checkout-page">
-                <div className="container" style={{ maxWidth: 600, margin: '40px auto' }}>
-                    <h2>Запит на бронювання створено</h2>
-                    <p>Очікує підтвердження власника.</p>
-
-                    <div className="summary-box" style={{ marginTop: 16 }}>
-                        <p><strong>ID:</strong> #{bookingResult.id}</p>
-                        <p><strong>Статус:</strong> {STATUS_LABELS[status] || status}</p>
-                        <p><strong>Об'єкт:</strong> {bookingResult.property_title || property?.title}</p>
-                        <p><strong>Дати:</strong> {formatDate(checkIn)} — {formatDate(checkOut)}</p>
-                        <p><strong>Гостей:</strong> {guests}</p>
-                        <p><strong>Ціна за ніч:</strong> ${bookingResult.price_per_night ?? pricePerNight}</p>
-                        <p><strong>Разом (total_price):</strong> ${total}</p>
-                        <p style={{ fontSize: 13, opacity: 0.75 }}>
-                            Оплата ще не проведена. Mock-списання відбудеться після підтвердження власником.
-                        </p>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 12, marginTop: 20 }}>
-                        <button onClick={() => navigate('/profile')}>До кабінету</button>
-                        <button onClick={() => navigate('/search')}>До пошуку</button>
-                    </div>
-                </div>
-            </div>
-        );
-    }
-
-    if (!propertyId) {
-        return (
-            <div className="checkout-page">
-                <div className="container" style={{ maxWidth: 600, margin: '40px auto' }}>
-                    <p style={{ color: 'crimson' }}>{error}</p>
-                    <button onClick={() => navigate('/search')}>До пошуку</button>
-                </div>
-            </div>
-        );
-    }
-
-    return (
-        <div className="checkout-page">
-            <div className="container" style={{ maxWidth: 700, margin: '40px auto' }}>
-                <h1>Підтвердження бронювання</h1>
-
-                <div className="booking-summary">
-                    <h2>{property?.title}</h2>
-                    <p>{property?.city}, {property?.country}</p>
-
-                    <div style={{ display: 'flex', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
-                        <label>
-                            Заїзд:{' '}
-                            <input
-                                type="date"
-                                value={checkIn}
-                                onChange={(e) => setCheckIn(e.target.value)}
-                            />
-                        </label>
-                        <label>
-                            Виїзд:{' '}
-                            <input
-                                type="date"
-                                value={checkOut}
-                                min={checkIn || undefined}
-                                onChange={(e) => setCheckOut(e.target.value)}
-                            />
-                        </label>
-                        <label>
-                            Гостей:{' '}
-                            <input
-                                type="number"
-                                min="1"
-                                value={guests}
-                                onChange={(e) => setGuests(e.target.value)}
-                            />
-                        </label>
-                    </div>
-
-                    {(property?.rental_units?.length || 0) > 1 && (
-                        <div style={{ marginTop: 8 }}>
-                            <label>
-                                Тип розміщення:{' '}
-                                <select
-                                    value={rentalUnitId || ''}
-                                    onChange={(e) => setRentalUnitId(e.target.value)}
-                                >
-                                    {property.rental_units.map((u) => (
-                                        <option key={u.id} value={u.id}>
-                                            {u.title} — ${u.price_per_night}/ніч
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
-                        </div>
-                    )}
-
-                    <p style={{ marginTop: 8 }}>
-                        {formatDate(checkIn)} — {formatDate(checkOut)} ({nights} ніч.)
-                    </p>
-                    {unit?.title && <p>Тип розміщення: {unit.title}</p>}
-                </div>
-
-                <div className="price-breakdown">
-                    <h3>Вартість</h3>
+            <div className="rn-done">
+                <div className="rn-done__box">
+                    <h1>Гніздечко звите, час вирушати в дорогу!</h1>
                     <p>
-                        ${pricePerNight} × {nights} ніч. = <strong>${estimatedTotal}</strong>
+                        Бронювання <b>#RN-{done.id}</b> створено й надіслано власнику.
+                        Власник має 48 годин на підтвердження. Тестове списання відбудеться після підтвердження.
+                        Стежте за статусом у кабінеті.
                     </p>
-                    <p style={{ fontSize: 13, opacity: 0.8 }}>
-                        Без податку. Підсумкове значення буде взято з поля total_price відповіді POST /api/bookings/.
-                    </p>
+                    <div className="rn-done__card">
+                        <dl>
+                            <dt>Обʼєкт:</dt><dd>{done.property_title || property.title}</dd>
+                            <dt>Дати:</dt><dd>{fmtShort(inDate)} - {fmtShort(outDate)} {outDate.getFullYear()} ({nights} {plural(nights, 'ніч', 'ночі', 'ночей')})</dd>
+                            <dt>Гості:</dt><dd>{done.guests || guestCount} {plural(done.guests || guestCount, 'дорослий', 'дорослих', 'дорослих')}</dd>
+                        </dl>
+                        <div className="rn-done__sum">До сплати: <b>{money(done.total_price ?? total)}</b></div>
+                    </div>
+                    <Link to="/trips" className="rn-done__primary">Перейти до моїх бронювань</Link>
+                    <button type="button" className="rn-done__secondary" disabled title="Чат з власником скоро зʼявиться">
+                        Написати власнику
+                    </button>
                 </div>
-
-                <div className="contact-fields" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <h3>Контактні дані</h3>
-                    <input
-                        placeholder="Ім'я"
-                        value={contact.contact_name}
-                        onChange={(e) => setContact((p) => ({ ...p, contact_name: e.target.value }))}
-                    />
-                    <input
-                        placeholder="Телефон"
-                        value={contact.contact_phone}
-                        onChange={(e) => setContact((p) => ({ ...p, contact_phone: e.target.value }))}
-                    />
-                    <input
-                        placeholder="Email"
-                        type="email"
-                        value={contact.contact_email}
-                        onChange={(e) => setContact((p) => ({ ...p, contact_email: e.target.value }))}
-                    />
-                    <textarea
-                        placeholder="Побажання (необов'язково)"
-                        value={contact.special_requests}
-                        onChange={(e) => setContact((p) => ({ ...p, special_requests: e.target.value }))}
-                    />
-                </div>
-
-                <div className="payment-method-block" style={{ marginTop: 20 }}>
-                    <h3>Спосіб оплати</h3>
-                    {primaryCard ? (
-                        <div>
-                            <p>
-                                Основна верифікована картка:{' '}
-                                <strong>
-                                    {primaryCard.brand || primaryCard.card_type || 'Card'}{' '}
-                                    •••• {primaryCard.last4 || String(primaryCard.card_number || '').slice(-4)}
-                                </strong>
-                            </p>
-                        </div>
-                    ) : (
-                        <div style={{ color: '#b45309' }}>
-                            <p>У вас немає основної картки зі статусом VERIFIED.</p>
-                            <button type="button" onClick={() => navigate('/profile')}>
-                                Перейти до платіжних даних
-                            </button>
-                        </div>
-                    )}
-                </div>
-
-                {error && <div style={{ color: 'crimson', marginTop: 12 }}>{error}</div>}
-
-                <button
-                    type="button"
-                    className="owner-save-btn"
-                    disabled={submitting || !primaryCard || !unit?.id || nights <= 0}
-                    onClick={handleSubmit}
-                    style={{ marginTop: 24 }}
-                >
-                    {submitting ? 'Створення заявки...' : 'Надіслати запит на бронювання'}
-                </button>
             </div>
-        </div>
+        );
+    }
+
+    /* ================= Сторінка бронювання ================= */
+    return (
+        <>
+            {manageCards && <CardModal onClose={() => setManageCards(false)} />}
+            <form className="rn-co" onSubmit={submit} noValidate>
+                {/* смуга «Повернення коштів» */}
+                <div className="rn-co-refund" aria-label="Умови повернення коштів">
+                    <h2>Повернення коштів</h2>
+                    <div className="rn-co-refund__line">
+                        <span className="rn-co-refund__pt" style={{ left: '35%' }}>
+                            <i>Запит</i>
+                            <small>Без списання</small>
+                        </span>
+                        <span className="rn-co-refund__pt" style={{ left: '79%' }}>
+                            <i>Підтверджено</i>
+                            <small>Можна скасувати</small>
+                        </span>
+                    </div>
+                </div>
+
+                <button type="button" className="rn-co-back" onClick={() => navigate(-1)}>
+                    Назад
+                </button>
+
+                <div className="rn-co__grid">
+                    {/* ---------- ліва колонка ---------- */}
+                    <div className="rn-co__left">
+                        <section>
+                            <h2 className="rn-co-h2">Хто бронює</h2>
+                            <Field label="Імʼя" value={form.firstName} onChange={set('firstName')} placeholder="Олександр" autoComplete="given-name" />
+                            <Field label="Прізвище" value={form.lastName} onChange={set('lastName')} placeholder="Шевченко" autoComplete="family-name" />
+                            <Field label="Телефон" value={form.phone} onChange={set('phone')} placeholder="+380 XX XXX XX XX" type="tel" autoComplete="tel" />
+                            <Field label="Електронна адреса" type="email" value={form.email} onChange={set('email')} autoComplete="email" />
+                            <Field label="Особливі побажання" value={form.requests} onChange={set('requests')} />
+                        </section>
+
+                        <section>
+                            <h2 className="rn-co-h2">Оплата</h2>
+                            <div className="rn-co-saved">
+                                {savedCard ? <span>{savedCard.brand} •••• {savedCard.last4}</span> : <span>Потрібна основна верифікована картка.</span>}
+                                <button type="button" className="rn-co-activate" onClick={() => {
+                                    setSavedCard(null);
+                                    setError('');
+                                    setManageCards(true);
+                                }}>Керувати картками</button>
+                            </div>
+                        </section>
+
+                        <section>
+                            <h2 className="rn-co-h2">Платіжна адреса</h2>
+                            <Field label="Телефон" value={form.billPhone} onChange={set('billPhone')} placeholder="+380 XX XXX XX XX" type="tel" />
+                            <Field label="Адреса" value={form.billAddress} onChange={set('billAddress')} placeholder="Вулиця, будинок" autoComplete="street-address" />
+                            <Field label="Місто" value={form.billCity} onChange={set('billCity')} placeholder="Київ" autoComplete="address-level2" />
+                            <Field label="Індекс платіжної адреси" value={form.billZip} onChange={set('billZip')} placeholder="01001" autoComplete="postal-code" />
+                        </section>
+
+                        {rules.length > 0 && (
+                            <section>
+                                <h2 className="rn-co-h2">Правила проживання</h2>
+                                <ul className="rn-co-rules">
+                                    {rules.map(([k, v]) => <li key={k}><b>{k}:</b> {v}</li>)}
+                                </ul>
+                            </section>
+                        )}
+
+                        <p className="rn-co-terms">
+                            Натискаючи кнопку нижче, я підтверджую, що ознайомився(-лася) та приймаю{' '}
+                            <a href="#privacy">Положення про конфіденційність</a>, правила дому, інструкції щодо виїзду,
+                            договір оренди та <a href="#terms">Умови надання послуг</a>.
+                        </p>
+                        {error && <p className="rn-co-error" role="alert">{error}</p>}
+                        <button type="submit" className="rn-co-submit" disabled={saving}>
+                            <Icon name="bird" size="30" /> {saving ? 'Бронюємо...' : 'Забронювати'}
+                        </button>
+                    </div>
+
+                    {/* ---------- права колонка ---------- */}
+                    <aside className="rn-co__right">
+                        <div className="rn-co-place">
+                            <div className="rn-co-place__main">
+                                <img src={mainImage(property) || placeholder} alt="" />
+                                <h3>{property.title}</h3>
+                                <p>{[property.city, property.country].filter(Boolean).join(', ')}</p>
+                            </div>
+                            <div className="rn-co-place__side">
+                                {avg && (
+                                    <>
+                                        <span className="rn-co-score"><b>{avg}</b>/10</span>
+                                        <span className="rn-co-reviews">({reviews.length}) {plural(reviews.length, 'відгук', 'відгуки', 'відгуків')}</span>
+                                    </>
+                                )}
+                                <div className="rn-co-dates">
+                                    <p>Заїзд:<br />{checkIn && fmtLong(inDate)},<br />{hhmm(property.policy?.check_in_time, '14:00')}</p>
+                                    <p>Виїзд:<br />{checkOut && fmtLong(outDate)},<br />{hhmm(property.policy?.check_out_time, '11:00')}</p>
+                                    <span>{nights} {plural(nights, 'ніч', 'ночі', 'ночей')}, {guestCount} {plural(guestCount, 'гість', 'гості', 'гостей')}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <section>
+                            <h3>Деталі бронювання</h3>
+                            {units.length > 1 && (
+                                <label className="rn-co-field">
+                                    <span>Тип розміщення</span>
+                                    <select value={unit.id} onChange={(e) => setRoomId(e.target.value)}>
+                                        {units.map((u) => <option key={u.id} value={u.id}>{u.title}</option>)}
+                                    </select>
+                                </label>
+                            )}
+                            <Field label="Заїзд" type="date" min={today} value={checkIn} onChange={(e) => setCheckIn(e.target.value)} />
+                            <Field label="Виїзд" type="date" min={checkIn || today} value={checkOut} onChange={(e) => setCheckOut(e.target.value)} />
+                            <Field label="Гостей" type="number" min="1" max={maxGuests ?? undefined} value={guests} onChange={(e) => setGuests(e.target.value)} />
+                        </section>
+
+                        <div className="rn-co-cost">
+                            <h3>Деталізація вартості</h3>
+                            <div className="rn-co-cost__row rn-co-cost__row--big">
+                                <span>{money(price)} &nbsp;x {nights} {plural(nights, 'ніч', 'ночі', 'ночей')}</span>
+                                <span>{money(total)}</span>
+                            </div>
+                            <div className="rn-co-cost__row">
+                                <span>Знижка</span><span>немає</span>
+                            </div>
+                            <label className="rn-co-promo">
+                                <span>Промокод</span>
+                                <input value={promo} onChange={(e) => { setPromo(e.target.value); setPromoMsg(''); }} placeholder="XXXXXXX" />
+                            </label>
+                            <button type="button" className="rn-co-activate" onClick={() => setPromoMsg(promo.trim() ? 'Промокод не знайдено.' : 'Введіть промокод.')}>
+                                Активувати
+                            </button>
+                            {promoMsg && <small className="rn-co-promo-msg">{promoMsg}</small>}
+                            <div className="rn-co-cost__row rn-co-cost__row--top">
+                                <span>Сума без урахування податків</span><span>{money(total)}</span>
+                            </div>
+                            <div className="rn-co-cost__row">
+                                <span>Ставка податку</span><span>включено</span>
+                            </div>
+                            <div className="rn-co-cost__total">
+                                <span>Разом</span><span>{money(total)}</span>
+                            </div>
+                            <small className="rn-co-cost__note">З вас поки не стягуватиметься плата</small>
+                        </div>
+
+                        <div className="rn-co-manage">
+                            <LogoMark size={44} />
+                            <div>
+                                <b>Керуйте своїм бронюванням швидше</b>
+                                <span>
+                                    <Link to="/trips">Мої бронювання</Link>
+                                    <Link to="/my-reviews">Мої відгуки</Link>
+                                </span>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
+            </form>
+        </>
     );
 };
 
